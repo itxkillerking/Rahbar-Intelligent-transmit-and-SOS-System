@@ -6,10 +6,10 @@ class LanguageTogglePill extends StatelessWidget {
   final ValueChanged<bool> onChanged;
 
   const LanguageTogglePill({
-    Key? key,
+    super.key,
     required this.isUrdu,
     required this.onChanged,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {

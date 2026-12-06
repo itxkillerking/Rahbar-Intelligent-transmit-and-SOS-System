@@ -8,12 +8,12 @@ class LocationPickerSheet extends StatefulWidget {
   final String searchHint;
 
   const LocationPickerSheet({
-    Key? key,
+    super.key,
     required this.title,
     required this.items,
     this.selectedItem,
     required this.searchHint,
-  }) : super(key: key);
+  });
 
   static Future<String?> show(
     BuildContext context, {

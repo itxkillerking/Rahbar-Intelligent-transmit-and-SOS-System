@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:rahbar/core/theme/app_theme.dart';
-import 'package:rahbar/presentation/shared/components/premium_header.dart';
 import 'package:rahbar/presentation/shared/components/authenticated_drawer.dart';
 import 'package:rahbar/presentation/shared/components/rahbar_menu_button.dart';
 
 class AboutScreen extends StatelessWidget {
-  const AboutScreen({Key? key}) : super(key: key);
+  const AboutScreen({super.key});
 
   @override
   Widget build(BuildContext context) {

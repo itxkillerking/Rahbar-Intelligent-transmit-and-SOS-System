@@ -6,10 +6,10 @@ class FloatingBottomNavigation extends StatelessWidget {
   final ValueChanged<int> onTap;
 
   const FloatingBottomNavigation({
-    Key? key,
+    super.key,
     required this.currentIndex,
     required this.onTap,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {

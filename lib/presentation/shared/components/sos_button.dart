@@ -6,10 +6,10 @@ class SosButton extends StatelessWidget {
   final bool isActive;
 
   const SosButton({
-    Key? key,
+    super.key,
     required this.onPressed,
     this.isActive = false,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {

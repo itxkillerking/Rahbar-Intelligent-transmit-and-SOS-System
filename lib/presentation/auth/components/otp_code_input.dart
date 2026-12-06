@@ -8,11 +8,11 @@ class OtpCodeInput extends StatefulWidget {
   final bool hasError;
 
   const OtpCodeInput({
-    Key? key,
+    super.key,
     required this.controller,
     required this.onChanged,
     this.hasError = false,
-  }) : super(key: key);
+  });
 
   @override
   State<OtpCodeInput> createState() => _OtpCodeInputState();

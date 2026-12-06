@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:rahbar/core/theme/app_theme.dart';
 
 class CommandCenterScreen extends StatelessWidget {
-  const CommandCenterScreen({Key? key}) : super(key: key);
+  const CommandCenterScreen({super.key});
 
   @override
   Widget build(BuildContext context) {

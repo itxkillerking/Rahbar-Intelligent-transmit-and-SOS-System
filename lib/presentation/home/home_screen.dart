@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'dart:io';
 
 import '../../application/emergency_controller.dart';
 import '../../domain/models/emergency_status.dart';
@@ -18,13 +17,10 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:rahbar/application/auth/auth_controller.dart';
 import 'package:rahbar/presentation/profile/complete_profile_screen.dart';
 import 'package:rahbar/presentation/profile/profile_screen.dart';
-import 'package:rahbar/presentation/shared/components/rahbar_drawer.dart';
 import 'package:rahbar/application/locale_controller.dart';
-import 'package:rahbar/presentation/shared/components/rahbar_drawer.dart';
-import 'package:rahbar/application/profile/local_avatar_provider.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
-  const HomeScreen({Key? key}) : super(key: key);
+  const HomeScreen({super.key});
 
   @override
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
@@ -644,8 +640,7 @@ class _SOSButton extends StatefulWidget {
   final WidgetRef ref;
 
   const _SOSButton(
-      {Key? key, required this.isEmergencyActive, required this.ref})
-      : super(key: key);
+      {required this.isEmergencyActive, required this.ref});
 
   @override
   State<_SOSButton> createState() => _SOSButtonState();

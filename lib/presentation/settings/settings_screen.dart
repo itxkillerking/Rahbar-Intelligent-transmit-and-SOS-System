@@ -11,7 +11,7 @@ import 'package:rahbar/presentation/shared/widgets/status_chip.dart';
 import 'package:rahbar/application/locale_controller.dart';
 
 class SettingsScreen extends ConsumerWidget {
-  const SettingsScreen({Key? key}) : super(key: key);
+  const SettingsScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -102,7 +102,7 @@ class SettingsScreen extends ConsumerWidget {
               subtitle: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(profile.username ?? profile.phoneNumber ?? '', style: AppTheme.captionStyle),
+                  Text(profile.username ?? profile.phoneNumber, style: AppTheme.captionStyle),
                   const SizedBox(height: 4),
                   Text('Profile ${profile.completionPercentage}% complete', style: AppTheme.captionStyle.copyWith(color: AppTheme.pakistanGreen, fontWeight: FontWeight.bold, fontSize: 11)),
                 ],
@@ -128,7 +128,7 @@ class SettingsScreen extends ConsumerWidget {
 }
 
 class FakeCallSection extends ConsumerWidget {
-  const FakeCallSection({Key? key}) : super(key: key);
+  const FakeCallSection({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -274,7 +274,7 @@ class FakeCallSection extends ConsumerWidget {
                         ],
                       ),
                     );
-                  }).toList(),
+                  }),
                   
                   const SizedBox(height: AppTheme.spacingMedium),
                   SizedBox(

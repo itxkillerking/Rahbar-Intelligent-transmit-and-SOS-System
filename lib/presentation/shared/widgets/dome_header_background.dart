@@ -8,12 +8,12 @@ class DomeHeaderBackground extends StatelessWidget {
   final Widget? logo;
 
   const DomeHeaderBackground({
-    Key? key,
+    super.key,
     this.headerContent,
     required this.child,
     this.topPadding = 180.0,
     this.logo,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {

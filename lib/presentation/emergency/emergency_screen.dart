@@ -12,7 +12,7 @@ import 'package:rahbar/presentation/evidence/evidence_screen.dart';
 import 'package:rahbar/presentation/tracking/tracking_screen.dart';
 
 class EmergencyScreen extends ConsumerStatefulWidget {
-  const EmergencyScreen({Key? key}) : super(key: key);
+  const EmergencyScreen({super.key});
 
   @override
   ConsumerState<EmergencyScreen> createState() => _EmergencyScreenState();

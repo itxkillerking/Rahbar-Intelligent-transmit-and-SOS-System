@@ -4,7 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:rahbar/application/auth/auth_controller.dart';
 import 'package:rahbar/core/theme/app_theme.dart';
 import 'package:rahbar/presentation/auth/components/otp_code_input.dart';
-import 'package:rahbar/presentation/shared/widgets/rahbar_primary_button.dart';
 import 'package:flutter/foundation.dart';
 import 'package:rahbar/data/repositories/auth_repository.dart';
 import 'package:rahbar/presentation/shared/widgets/dome_header_background.dart';
@@ -12,7 +11,7 @@ import 'package:rahbar/presentation/shared/widgets/language_toggle_pill.dart';
 import 'package:rahbar/application/locale_controller.dart';
 
 class OtpScreen extends ConsumerStatefulWidget {
-  const OtpScreen({Key? key}) : super(key: key);
+  const OtpScreen({super.key});
 
   @override
   ConsumerState<OtpScreen> createState() => _OtpScreenState();
@@ -99,7 +98,7 @@ class _OtpScreenState extends ConsumerState<OtpScreen>
   Widget build(BuildContext context) {
     final authState = ref.watch(authControllerProvider);
     final isVerifying = authState.status == AuthState.verifyingOtp;
-    final textDirection = _isUrdu ? TextDirection.rtl : TextDirection.ltr;
+
     final canResend = _countdown == 0;
 
     final displayError = _inlineError ?? authState.errorMessage;
@@ -224,8 +223,9 @@ class _OtpScreenState extends ConsumerState<OtpScreen>
                               controller: _otpController,
                               hasError: displayError != null,
                               onChanged: (val) {
-                                if (displayError != null)
+                                if (displayError != null) {
                                   setState(() => _inlineError = null);
+                                }
                                 if (val.length == 6 && !isVerifying) {
                                   _verify();
                                 }

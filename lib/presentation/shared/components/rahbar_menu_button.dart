@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
 import 'dart:ui';
-import 'package:rahbar/core/theme/app_theme.dart';
 
 class RahbarMenuButton extends StatefulWidget {
   final VoidCallback onPressed;
 
-  const RahbarMenuButton({Key? key, required this.onPressed}) : super(key: key);
+  const RahbarMenuButton({super.key, required this.onPressed});
 
   @override
   State<RahbarMenuButton> createState() => _RahbarMenuButtonState();

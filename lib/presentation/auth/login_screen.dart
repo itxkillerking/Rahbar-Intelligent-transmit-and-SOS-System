@@ -3,14 +3,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:rahbar/application/auth/auth_controller.dart';
 import 'package:rahbar/core/theme/app_theme.dart';
-import 'package:rahbar/presentation/shared/widgets/rahbar_text_field.dart';
-import 'package:rahbar/presentation/shared/widgets/rahbar_text_field.dart';
-import 'package:rahbar/presentation/shared/widgets/rahbar_primary_button.dart';
 import 'package:rahbar/presentation/shared/widgets/language_toggle_pill.dart';
 import 'package:rahbar/application/locale_controller.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
-  const LoginScreen({Key? key}) : super(key: key);
+  const LoginScreen({super.key});
 
   @override
   ConsumerState<LoginScreen> createState() => _LoginScreenState();

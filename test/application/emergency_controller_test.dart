@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
 
 import 'package:rahbar/application/emergency_controller.dart';
 import 'package:rahbar/application/providers.dart';
@@ -11,7 +12,30 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late ProviderContainer container;
 
+
   setUp(() {
+    // Mock the platform channels used by plugins
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('com.example.rahbar/widget_channel'),
+      (MethodCall methodCall) async {
+        return null;
+      },
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('com.example.rahbar/hardware_trigger'),
+      (MethodCall methodCall) async {
+        return null;
+      },
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('com.llfbandit.record/messages'),
+      (MethodCall methodCall) async {
+        if (methodCall.method == 'hasPermission') return true;
+        if (methodCall.method == 'start') return true;
+        return null;
+      },
+    );
+
     container = ProviderContainer();
   });
 

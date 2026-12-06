@@ -6,10 +6,9 @@ import '../../domain/models/guardian.dart';
 import 'package:rahbar/core/theme/app_theme.dart';
 import 'package:rahbar/presentation/shared/components/premium_header.dart';
 import 'package:rahbar/presentation/shared/widgets/status_chip.dart';
-import 'package:rahbar/presentation/shared/widgets/status_chip.dart';
 
 class GuardianScreen extends ConsumerWidget {
-  const GuardianScreen({Key? key}) : super(key: key);
+  const GuardianScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {

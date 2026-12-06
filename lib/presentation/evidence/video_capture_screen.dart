@@ -12,7 +12,7 @@ import 'package:rahbar/core/theme/app_theme.dart';
 import '../../core/logging/app_logger.dart';
 
 class VideoCaptureScreen extends ConsumerStatefulWidget {
-  const VideoCaptureScreen({Key? key}) : super(key: key);
+  const VideoCaptureScreen({super.key});
 
   @override
   ConsumerState<VideoCaptureScreen> createState() => _VideoCaptureScreenState();

@@ -5,7 +5,7 @@ import 'package:rahbar/core/theme/app_theme.dart';
 class StatusBadge extends StatelessWidget {
   final EmergencyStatus status;
 
-  const StatusBadge({Key? key, required this.status}) : super(key: key);
+  const StatusBadge({super.key, required this.status});
 
   @override
   Widget build(BuildContext context) {

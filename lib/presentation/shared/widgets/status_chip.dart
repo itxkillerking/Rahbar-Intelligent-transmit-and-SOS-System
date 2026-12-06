@@ -14,11 +14,11 @@ class StatusChip extends StatelessWidget {
   final bool isAnimated;
 
   const StatusChip({
-    Key? key,
+    super.key,
     required this.label,
     this.type = StatusChipType.neutral,
     this.isAnimated = false,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {

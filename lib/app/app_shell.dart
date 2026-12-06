@@ -10,14 +10,13 @@ import 'package:rahbar/presentation/shared/components/floating_bottom_navigation
 import 'package:rahbar/presentation/shared/components/authenticated_drawer.dart';
 
 class AppShell extends ConsumerStatefulWidget {
-  const AppShell({Key? key}) : super(key: key);
+  const AppShell({super.key});
 
   @override
   ConsumerState<AppShell> createState() => _AppShellState();
 }
 
 class _AppShellState extends ConsumerState<AppShell> {
-  int _currentIndex = 0;
 
   // Only primary destinations are kept in the IndexedStack
   final List<Widget> _screens = const [
@@ -29,7 +28,7 @@ class _AppShellState extends ConsumerState<AppShell> {
 
   @override
   Widget build(BuildContext context) {
-    final _currentIndex = ref.watch(appShellIndexProvider);
+    final currentIndex = ref.watch(appShellIndexProvider);
     
     return Scaffold(
       extendBody: true, // Allows background to extend behind the floating nav
@@ -37,13 +36,13 @@ class _AppShellState extends ConsumerState<AppShell> {
       body: Stack(
         children: [
           IndexedStack(
-            index: _currentIndex,
+            index: currentIndex,
             children: _screens,
           ),
           Align(
             alignment: Alignment.bottomCenter,
             child: FloatingBottomNavigation(
-              currentIndex: _currentIndex,
+              currentIndex: currentIndex,
               onTap: (index) {
                 ref.read(appShellIndexProvider.notifier).state = index;
               },

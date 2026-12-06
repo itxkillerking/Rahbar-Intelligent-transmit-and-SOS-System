@@ -7,7 +7,7 @@ import 'package:rahbar/core/theme/app_theme.dart';
 class AudioPlayerScreen extends StatefulWidget {
   final Evidence evidence;
 
-  const AudioPlayerScreen({Key? key, required this.evidence}) : super(key: key);
+  const AudioPlayerScreen({super.key, required this.evidence});
 
   @override
   State<AudioPlayerScreen> createState() => _AudioPlayerScreenState();

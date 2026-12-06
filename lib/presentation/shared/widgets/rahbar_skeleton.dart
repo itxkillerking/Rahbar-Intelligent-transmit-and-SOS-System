@@ -7,11 +7,11 @@ class RahbarSkeleton extends StatefulWidget {
   final double borderRadius;
 
   const RahbarSkeleton({
-    Key? key,
+    super.key,
     required this.width,
     required this.height,
     this.borderRadius = AppTheme.cornerRadiusSm,
-  }) : super(key: key);
+  });
 
   @override
   State<RahbarSkeleton> createState() => _RahbarSkeletonState();

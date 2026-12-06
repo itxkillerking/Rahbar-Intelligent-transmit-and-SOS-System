@@ -7,11 +7,11 @@ class CurvedHeaderBackground extends StatelessWidget {
   final double topPadding;
 
   const CurvedHeaderBackground({
-    Key? key,
+    super.key,
     this.headerContent,
     required this.child,
     this.topPadding = 160.0,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {

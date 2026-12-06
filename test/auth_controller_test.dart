@@ -21,16 +21,16 @@ void main() {
   });
 
   test('Initial state is checkingSession and resolves to unauthenticated if no tokens', () async {
-    expect(controller.debugState.status, AuthState.checkingSession);
+    expect(controller.state.status, AuthState.checkingSession);
     await controller.checkSession();
-    expect(controller.debugState.status, AuthState.unauthenticated);
+    expect(controller.state.status, AuthState.unauthenticated);
   });
 
   test('requestOtp transitions state and calls repository', () async {
     when(() => mockRepository.requestOtp(any())).thenAnswer((_) async => OtpRequestResponse(message: 'OK', expiresIn: 60, resendAfter: 60));
     await controller.requestOtp('03001234567');
-    expect(controller.debugState.status, AuthState.otpRequested);
-    expect(controller.debugState.phoneNumber, '03001234567');
+    expect(controller.state.status, AuthState.otpRequested);
+    expect(controller.state.phoneNumber, '03001234567');
     verify(() => mockRepository.requestOtp('03001234567')).called(1);
   });
 
@@ -51,11 +51,11 @@ void main() {
           nextStep: 'complete_profile',
         ));
     when(() => mockStorage.saveTokens(accessToken: any(named: 'accessToken'), refreshToken: any(named: 'refreshToken')))
-        .thenAnswer((_) async => null);
+        .thenAnswer((_) async {});
 
     await controller.verifyOtp('123456');
 
-    expect(controller.debugState.status, AuthState.profileRequired);
+    expect(controller.state.status, AuthState.profileRequired);
     verify(() => mockStorage.saveTokens(accessToken: 'acc', refreshToken: 'ref')).called(1);
   });
 
@@ -63,15 +63,15 @@ void main() {
     when(() => mockRepository.updateProfile(any())).thenAnswer((_) async => {'profile_completed': true});
     
     await controller.submitProfile({'full_name': 'Test'});
-    expect(controller.debugState.status, AuthState.authenticated);
+    expect(controller.state.status, AuthState.authenticated);
   });
 
   test('logout clears state and calls repository', () async {
-    when(() => mockRepository.logout()).thenAnswer((_) async => null);
+    when(() => mockRepository.logout()).thenAnswer((_) async {});
     
     await controller.logout();
     
-    expect(controller.debugState.status, AuthState.unauthenticated);
+    expect(controller.state.status, AuthState.unauthenticated);
     verify(() => mockRepository.logout()).called(1);
   });
 }

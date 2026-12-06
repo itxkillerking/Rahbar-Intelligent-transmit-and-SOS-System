@@ -17,7 +17,7 @@ class RahbarTextField extends ConsumerWidget {
   final List<TextInputFormatter>? inputFormatters;
 
   const RahbarTextField({
-    Key? key,
+    super.key,
     required this.controller,
     required this.label,
     required this.hint,
@@ -27,7 +27,7 @@ class RahbarTextField extends ConsumerWidget {
     this.autofocus = false,
     this.onChanged,
     this.inputFormatters,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {

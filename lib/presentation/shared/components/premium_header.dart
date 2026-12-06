@@ -13,13 +13,13 @@ class PremiumHeader extends ConsumerWidget {
   final bool showProfileMenu;
 
   const PremiumHeader({
-    Key? key,
+    super.key,
     required this.title,
     required this.subtitle,
     this.trailing,
     this.leading,
     this.showProfileMenu = false,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {

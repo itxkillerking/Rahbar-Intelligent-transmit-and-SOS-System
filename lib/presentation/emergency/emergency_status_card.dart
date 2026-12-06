@@ -9,11 +9,11 @@ class EmergencyStatusCard extends StatelessWidget {
   final bool isEmergencyActive;
 
   const EmergencyStatusCard({
-    Key? key,
+    super.key,
     required this.status,
     required this.isEmergencyActive,
     this.onToggle,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {

@@ -9,7 +9,7 @@ import 'package:rahbar/core/theme/app_theme.dart';
 class VideoPlayerScreen extends StatefulWidget {
   final Evidence evidence;
 
-  const VideoPlayerScreen({Key? key, required this.evidence}) : super(key: key);
+  const VideoPlayerScreen({super.key, required this.evidence});
 
   @override
   State<VideoPlayerScreen> createState() => _VideoPlayerScreenState();

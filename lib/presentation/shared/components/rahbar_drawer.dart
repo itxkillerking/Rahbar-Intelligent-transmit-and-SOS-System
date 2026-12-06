@@ -8,7 +8,6 @@ import 'package:rahbar/presentation/about/about_screen.dart';
 import 'package:rahbar/presentation/about/privacy_screen.dart';
 import 'package:rahbar/presentation/shared/widgets/rahbar_skeleton.dart';
 import 'package:rahbar/application/locale_controller.dart';
-import 'package:rahbar/application/auth/auth_controller.dart';
 import 'package:rahbar/application/profile/local_avatar_provider.dart';
 
 import 'dart:io';
@@ -23,7 +22,7 @@ class RahbarDrawer extends ConsumerWidget {
   final bool hasError;
 
   const RahbarDrawer({
-    Key? key,
+    super.key,
     required this.onProfileTap,
     required this.onLogoutTap,
     required this.fullName,
@@ -31,7 +30,7 @@ class RahbarDrawer extends ConsumerWidget {
     required this.completionPercentage,
     this.isLoading = false,
     this.hasError = false,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {

@@ -8,7 +8,7 @@ import '../../application/telemetry_controller.dart';
 import 'package:rahbar/core/theme/app_theme.dart';
 
 class DevelopmentControls extends ConsumerWidget {
-  const DevelopmentControls({Key? key}) : super(key: key);
+  const DevelopmentControls({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {

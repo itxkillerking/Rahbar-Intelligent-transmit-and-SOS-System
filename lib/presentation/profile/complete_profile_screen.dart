@@ -11,7 +11,7 @@ import 'package:rahbar/presentation/shared/widgets/dome_header_background.dart';
 import 'package:rahbar/application/locale_controller.dart';
 
 class CompleteProfileScreen extends ConsumerStatefulWidget {
-  const CompleteProfileScreen({Key? key}) : super(key: key);
+  const CompleteProfileScreen({super.key});
 
   @override
   ConsumerState<CompleteProfileScreen> createState() =>

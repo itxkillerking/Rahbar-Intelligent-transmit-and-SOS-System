@@ -10,7 +10,7 @@ import 'package:rahbar/presentation/shared/widgets/status_chip.dart';
 import 'package:rahbar/application/locale_controller.dart';
 
 class TrackingScreen extends ConsumerWidget {
-  const TrackingScreen({Key? key}) : super(key: key);
+  const TrackingScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {

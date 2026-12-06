@@ -25,11 +25,11 @@ void main() {
 }
 
 class RahbarApp extends ConsumerWidget {
-  const RahbarApp({Key? key}) : super(key: key);
+  const RahbarApp({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final isUrdu = ref.watch(localeProvider);
+    final _ = ref.watch(localeProvider);
     
     return MaterialApp(
       title: 'RAHBAR',

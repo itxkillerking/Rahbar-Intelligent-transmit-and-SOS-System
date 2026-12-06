@@ -24,7 +24,7 @@ dependencies:
   http: ^1.6.0
   flutter_secure_storage: ^11.2.0
   image_picker: ^1.2.3
-
+  path: ^1.9.1
 dev_dependencies:
   flutter_launcher_icons: ^0.14.4
   flutter_lints: ^6.0.0

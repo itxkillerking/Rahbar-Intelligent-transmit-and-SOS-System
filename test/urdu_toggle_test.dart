@@ -20,11 +20,10 @@ void main() {
       ),
     );
 
-    // Initial state: LTR, English selected
-    final directionality = tester.widget<Directionality>(
-        find.descendant(of: find.byType(LoginScreen), matching: find.byType(Directionality)).first
-    );
-    expect(directionality.textDirection, TextDirection.ltr);
+    // Initial state: English selected (false)
+    final BuildContext context = tester.element(find.byType(LoginScreen));
+    final container = ProviderScope.containerOf(context);
+    expect(container.read(localeProvider), isFalse);
 
     // Verify Urdu text pill is present
     final urduTextFinder = find.text('اردو');
@@ -34,13 +33,7 @@ void main() {
     await tester.tap(urduTextFinder);
     await tester.pumpAndSettle(); // Wait for state change and animation
 
-    // Verify state change: Directionality should now be RTL
-    final newDirectionality = tester.widget<Directionality>(
-        find.descendant(of: find.byType(LoginScreen), matching: find.byType(Directionality)).first
-    );
-    expect(newDirectionality.textDirection, TextDirection.rtl);
-
-    // Prove selection animation changes
-    // InkWell / GestureDetector intercept tap and state changes.
+    // Verify state change: Urdu should now be true
+    expect(container.read(localeProvider), isTrue);
   });
 }

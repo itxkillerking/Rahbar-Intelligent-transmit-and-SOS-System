@@ -4,10 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:rahbar/application/auth/auth_controller.dart';
 import 'package:rahbar/presentation/profile/profile_screen.dart';
 import 'package:rahbar/presentation/shared/components/rahbar_drawer.dart';
-import 'package:rahbar/app/app_shell.dart';
 
 class AuthenticatedDrawer extends ConsumerWidget {
-  const AuthenticatedDrawer({Key? key}) : super(key: key);
+  const AuthenticatedDrawer({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {

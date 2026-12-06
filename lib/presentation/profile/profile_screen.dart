@@ -16,7 +16,7 @@ import 'package:rahbar/presentation/shared/components/authenticated_drawer.dart'
 import 'package:rahbar/presentation/shared/components/rahbar_menu_button.dart';
 
 class ProfileScreen extends ConsumerStatefulWidget {
-  const ProfileScreen({Key? key}) : super(key: key);
+  const ProfileScreen({super.key});
 
   @override
   ConsumerState<ProfileScreen> createState() => _ProfileScreenState();

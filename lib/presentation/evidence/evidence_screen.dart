@@ -7,7 +7,6 @@ import '../../application/evidence_controller.dart';
 import '../../domain/models/emergency_status.dart';
 import '../../domain/models/evidence.dart';
 import 'package:rahbar/core/theme/app_theme.dart';
-import 'package:rahbar/presentation/shared/components/premium_header.dart';
 import 'package:rahbar/presentation/shared/widgets/status_chip.dart';
 import 'audio_player_screen.dart';
 import 'video_player_screen.dart';
@@ -18,7 +17,7 @@ import 'package:rahbar/application/locale_controller.dart';
 
 
 class EvidenceScreen extends ConsumerStatefulWidget {
-  const EvidenceScreen({Key? key}) : super(key: key);
+  const EvidenceScreen({super.key});
 
   @override
   ConsumerState<EvidenceScreen> createState() => _EvidenceScreenState();

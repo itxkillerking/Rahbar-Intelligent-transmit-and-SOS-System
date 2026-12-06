@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:rahbar/core/theme/app_theme.dart';
 
 class RahbarPrimaryButton extends StatelessWidget {
   final String label;
@@ -9,13 +8,13 @@ class RahbarPrimaryButton extends StatelessWidget {
   final IconData? trailingIcon;
 
   const RahbarPrimaryButton({
-    Key? key,
+    super.key,
     required this.label,
     required this.onPressed,
     this.isLoading = false,
     this.backgroundColor,
     this.trailingIcon,
-  }) : super(key: key);
+  });
 
   @override
   Widget build(BuildContext context) {

@@ -8,7 +8,7 @@ import 'package:rahbar/presentation/profile/complete_profile_screen.dart';
 import 'package:rahbar/core/theme/app_theme.dart';
 
 class AuthGate extends ConsumerWidget {
-  const AuthGate({Key? key}) : super(key: key);
+  const AuthGate({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -33,7 +33,7 @@ class AuthGate extends ConsumerWidget {
 }
 
 class _SplashLoadingScreen extends StatefulWidget {
-  const _SplashLoadingScreen({Key? key}) : super(key: key);
+  const _SplashLoadingScreen();
 
   @override
   State<_SplashLoadingScreen> createState() => _SplashLoadingScreenState();
