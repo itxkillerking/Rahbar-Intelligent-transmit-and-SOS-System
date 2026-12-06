@@ -23,4 +23,26 @@ plugins {
     id("org.jetbrains.kotlin.android") version "2.4.0" apply false
 }
 
+dependencyResolutionManagement {
+    // Flutter subprojects and plugins (including mapbox_maps_flutter_mobile) register
+    // project-level repositories, so PREFER_PROJECT avoids FAIL_ON_PROJECT_REPOS clashes.
+    repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
+    repositories {
+        google()
+        mavenCentral()
+        maven {
+            url = uri("https://api.mapbox.com/downloads/v2/releases/maven")
+            authentication {
+                create<BasicAuthentication>("basic")
+            }
+            credentials {
+                username = "mapbox"
+                password = providers.gradleProperty("MAPBOX_DOWNLOADS_TOKEN").orNull
+                    ?: System.getenv("MAPBOX_DOWNLOADS_TOKEN")
+                    ?: ""
+            }
+        }
+    }
+}
+
 include(":app")

@@ -6,6 +6,7 @@ import '../../data/mocks/mock_platform_trigger_service.dart';
 import '../../data/mocks/mock_synchronization_service.dart';
 import '../../application/telemetry_controller.dart';
 import 'package:rahbar/core/theme/app_theme.dart';
+import 'package:rahbar/presentation/tracking/mapbox_poc_screen.dart';
 
 class DevelopmentControls extends ConsumerWidget {
   const DevelopmentControls({super.key});
@@ -91,6 +92,16 @@ class DevelopmentControls extends ConsumerWidget {
                 onTap: () {
                   ref.read(telemetryControllerProvider.notifier).simulateSync();
                   _showFeedback(context, 'Prototype synchronization complete', AppTheme.safeColor);
+                },
+              ),
+              _buildControlAction(
+                icon: Icons.map_rounded,
+                label: 'Mapbox Offline PoC',
+                color: AppTheme.pakistanGreen,
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const MapboxPocScreen()),
+                  );
                 },
               ),
             ],

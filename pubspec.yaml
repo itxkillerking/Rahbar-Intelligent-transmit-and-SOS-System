@@ -25,6 +25,7 @@ dependencies:
   flutter_secure_storage: ^11.2.0
   image_picker: ^1.2.3
   path: ^1.9.1
+  mapbox_maps_flutter: ^3.36.0
 dev_dependencies:
   flutter_launcher_icons: ^0.14.4
   flutter_lints: ^6.0.0
