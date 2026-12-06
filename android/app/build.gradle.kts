@@ -47,3 +47,7 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    implementation("com.mapbox.navigationcore:navigation-ndk27:3.36.1")
+}

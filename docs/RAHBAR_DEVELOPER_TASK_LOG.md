@@ -45,3 +45,26 @@
   - Verified offline tile rendering along Ferozepur Road / Gulberg / Model Town and confirmed clean region cleanup/deletion.
 - **Known Observation / Follow-up:**
   - Zooming past Zoom 16 while offline emits an expected `Online connectivity is disabled` tile-load warning from `onMapLoadErrorListener`; filter/handle this non-fatal zoom-ceiling error cleanly in the production tracking UI.
+
+---
+
+## Entry #03 — Batch 3 Mapbox Navigation SDK v3 Offline Routing PoC (Device Verified)
+- **Date:** 2026-12-07
+- **Branch:** `feat/tracking-batch3-offline-navigation` (created from Batch 1 checkpoint `43e39b2`)
+- **Type:** Feasibility / Offline Navigation SDK v3 Proof-of-Concept
+- **Status:** ✅ Device Verified (Ready for Batch 3 Git Checkpoint)
+
+### Summary of Changes
+- Added `com.mapbox.navigationcore:navigation-ndk27:3.36.1` in `android/app/build.gradle.kts`, aligned lockstep with `mapbox_maps_flutter: ^3.36.0` (`com.mapbox.maps:android-ndk27:11.36.1`, `com.mapbox.common:common-ndk27:24.36.1`, `mapbox-sdk-geojson:7.10.1`) with zero duplicate dependency conflicts.
+- Created `android/app/src/main/kotlin/com/example/rahbar/OfflineNavigationChannel.kt` (`MethodChannel("rahbar/offline_navigation")` + progress `EventChannel("rahbar/offline_navigation/progress")`) and registered it idempotently in `android/app/src/main/kotlin/com/example/rahbar/MainActivity.kt` (`configureFlutterEngine`), sharing `TileStore.create()` with `RoutingTilesOptions` -> `NavigationOptions` while keeping `RahbarProtectionService.kt`, Auth, Profile, `api_config.dart`, widgets, and `rahbar-backend/` untouched.
+- Extended `lib/presentation/tracking/mapbox_poc_screen.dart` with **Download Routing Tiles** (progress bar), **Delete Routing**, **Test Route (Model Town → Gulberg)** (`PolylineAnnotationManager` polyline drawing + distance/ETA/`routerOrigin` banner), narrow-screen scrollable controls, and offline `Online connectivity is disabled` tile-error banner filtering.
+
+### Verification
+- **Automated checks:**
+  - `flutter analyze`: Passed (`No issues found!`, `15.5s`).
+  - `.\gradlew.bat :app:assembleDebug --no-daemon --max-workers=2`: Passed (`BUILD SUCCESSFUL`).
+- **Physical Samsung Galaxy A17 verification:**
+  - Verified Style Pack `100%`, Tile Region `100%`, and Routing Tiles `100%` (`"lahore-gulberg-modeltown-routing-poc"`).
+  - Verified offline route calculation for Model Town → Gulberg (`~7.1 km`, `13.2 min` ETA) returning `routerOrigin: OFFLINE (On-Device Routing Graph)` and rendering the route polyline cleanly while offline.
+- **Follow-up (Handoff Milestone 1):**
+  - Live navigation session turn guidance, off-route callback (`OffRouteObserver`), and automatic offline rerouting remain to be validated before Batch 4 full province/city download UI.

@@ -13,6 +13,14 @@ class MainActivity : FlutterActivity() {
         return FlutterEngineCache.getInstance().get("rahbar_engine")
     }
 
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        OfflineNavigationChannel.registerWith(
+            applicationContext,
+            flutterEngine.dartExecutor.binaryMessenger
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         
