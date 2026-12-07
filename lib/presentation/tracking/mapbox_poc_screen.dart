@@ -30,6 +30,9 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
   static const EventChannel _navProgressChannel = EventChannel(
     'rahbar/offline_navigation/progress',
   );
+  static const EventChannel _navEventsChannel = EventChannel(
+    'rahbar/offline_navigation/events',
+  );
 
   // Center near Kalma Chowk / Model Town / Gulberg, Lahore
   static final Point _lahoreCenter = Point(
@@ -61,23 +64,36 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
   OfflineManager? _offlineManager;
   TileStore? _tileStore;
   PolylineAnnotationManager? _routePolylineManager;
+  CircleAnnotationManager? _puckManager;
+  CircleAnnotation? _puckAnnotation;
 
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
   StreamSubscription<dynamic>? _routingProgressSubscription;
+  StreamSubscription<dynamic>? _navEventsSubscription;
 
   bool _isInitializing = true;
   bool _isDownloading = false;
   bool _isDownloadingRouting = false;
   bool _isCalculatingRoute = false;
+  bool _isStartingTrip = false;
+  bool _isSimulatedTripActive = false;
+  bool _isUpdatingPuck = false;
   bool _hasDownloadedRegion = false;
   bool _hasRoutingRegion = false;
+  bool _hasRouteReady = false;
   bool _isStackConnected = true;
   bool _isDeviceOffline = false;
 
   double _styleProgress = 0.0;
   double _tileProgress = 0.0;
   double _routingProgress = 0.0;
+  int _routeVersion = 0;
+  double? _remainingMeters;
+  double? _remainingSeconds;
   String _statusMessage = 'Checking existing offline packages...';
+  String _liveInstruction = '';
+  String _progressStateLabel = '';
+  String _rerouteStateLabel = '';
   String? _errorMessage;
   String? _savedSummary;
   String? _routingSummary;
@@ -85,19 +101,29 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
   String? _routeDistanceLabel;
   String? _routeEtaLabel;
   String? _routeOriginLabel;
+  final List<String> _pocEventLog = <String>[];
 
   @override
   void initState() {
     super.initState();
     _listenConnectivity();
     _listenRoutingProgress();
+    _listenNavEvents();
     _initManagers();
   }
 
   @override
   void dispose() {
+    if (_isSimulatedTripActive) {
+      unawaited(
+        _navChannel.invokeMethod<void>('stopSimulatedTrip').catchError((_) {}),
+      );
+    }
     _connectivitySubscription?.cancel();
     _routingProgressSubscription?.cancel();
+    _navEventsSubscription?.cancel();
+    _puckAnnotation = null;
+    _puckManager = null;
     _routePolylineManager = null;
     _mapboxMap = null;
     // Restore Mapbox stack connectivity when leaving the PoC screen so other
@@ -155,6 +181,102 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
             debugPrint('Routing progress stream error: $err');
           },
         );
+  }
+
+  void _listenNavEvents() {
+    _navEventsSubscription = _navEventsChannel.receiveBroadcastStream().listen(
+      (event) {
+        if (!mounted || event is! Map) return;
+        final type = event['type'] as String?;
+        switch (type) {
+          case 'route_progress':
+            final instruction = event['instruction'] as String? ?? '';
+            final state = event['progressState'] as String? ?? '';
+            final distRem = (event['distanceRemainingMeters'] as num?)
+                ?.toDouble();
+            final durRem = (event['durationRemainingSeconds'] as num?)
+                ?.toDouble();
+            final version = (event['routeVersion'] as num?)?.toInt();
+            setState(() {
+              _liveInstruction = instruction;
+              _progressStateLabel = state;
+              _remainingMeters = distRem;
+              _remainingSeconds = durRem;
+              if (version != null && version > 0) {
+                _routeVersion = version;
+              }
+            });
+            break;
+          case 'location_update':
+            final lat = (event['latitude'] as num?)?.toDouble();
+            final lng = (event['longitude'] as num?)?.toDouble();
+            final isOffRoad = event['isOffRoad'] == true;
+            if (lat != null && lng != null) {
+              unawaited(_updateSimulatedPuck(lat, lng, isOffRoad));
+            }
+            break;
+          case 'route_deviation':
+            final before = (event['routeVersionBefore'] as num?)?.toInt() ?? 1;
+            setState(() {
+              _progressStateLabel = 'OFF_ROUTE';
+              _pocEventLog.add('route_deviation (left v$before)');
+              _statusMessage =
+                  'Off-route detected (route_deviation). Requesting reroute...';
+            });
+            break;
+          case 'reroute_state':
+            final rerouteState = event['state'] as String? ?? '';
+            final origin = event['routerOrigin'] as String?;
+            final msg = event['message'] as String?;
+            setState(() {
+              if (rerouteState == 'ROUTE_FETCHED' && origin != null) {
+                _rerouteStateLabel = 'ROUTE_FETCHED ($origin)';
+              } else if (rerouteState == 'FAILED' && msg != null) {
+                _rerouteStateLabel = 'REROUTE FAILED: $msg';
+              } else {
+                _rerouteStateLabel = rerouteState;
+              }
+            });
+            break;
+          case 'route_recalculated':
+            final before = (event['routeVersionBefore'] as num?)?.toInt() ?? 1;
+            final after = (event['routeVersionAfter'] as num?)?.toInt() ?? 2;
+            final origin =
+                (event['routerOrigin'] as String?)?.toUpperCase() ?? 'UNKNOWN';
+            final dist = (event['distanceMeters'] as num?)?.toDouble() ?? 0.0;
+            final dur = (event['durationSeconds'] as num?)?.toDouble() ?? 0.0;
+            final payloadJson = event['routePayloadJson'] as String?;
+            if (payloadJson != null && payloadJson.isNotEmpty) {
+              try {
+                final decoded = jsonDecode(payloadJson) as Map<String, dynamic>;
+                final geometry = decoded['geometry'] as Map<String, dynamic>?;
+                final rawCoords =
+                    geometry?['coordinates'] as List<dynamic>? ?? const [];
+                unawaited(_drawRoutePolyline(rawCoords, recenter: false));
+              } catch (e) {
+                debugPrint('Failed to redraw rerouted polyline: $e');
+              }
+            }
+            setState(() {
+              _routeVersion = after;
+              _routeDistanceLabel =
+                  '${(dist / 1000).toStringAsFixed(2)} km (${dist.round()} m)';
+              _routeEtaLabel = '${(dur / 60).toStringAsFixed(1)} min';
+              _routeOriginLabel = origin;
+              _remainingMeters = dist;
+              _remainingSeconds = dur;
+              _pocEventLog.add(
+                'route_recalculated (v$before → v$after • $origin)',
+              );
+              _statusMessage = 'Rerouted to v$after via $origin.';
+            });
+            break;
+        }
+      },
+      onError: (Object err) {
+        debugPrint('Navigation events stream error: $err');
+      },
+    );
   }
 
   Future<void> _initManagers() async {
@@ -523,38 +645,7 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
       final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
       final geometry = decoded['geometry'] as Map<String, dynamic>?;
       final rawCoords = geometry?['coordinates'] as List<dynamic>? ?? const [];
-
-      final positions = <Position>[];
-      for (final item in rawCoords) {
-        if (item is List && item.length >= 2) {
-          final lng = (item[0] as num).toDouble();
-          final lat = (item[1] as num).toDouble();
-          positions.add(Position(lng, lat));
-        }
-      }
-
-      if (positions.length < 2) {
-        throw StateError('Route returned fewer than 2 coordinates.');
-      }
-
-      if (_mapboxMap != null) {
-        _routePolylineManager ??= await _mapboxMap!.annotations
-            .createPolylineAnnotationManager();
-        await _routePolylineManager!.deleteAll();
-        await _routePolylineManager!.create(
-          PolylineAnnotationOptions(
-            geometry: LineString(coordinates: positions),
-            lineColor: AppTheme.pakistanGreen.toARGB32(),
-            lineWidth: 5.5,
-            lineBorderColor: Colors.white.toARGB32(),
-            lineBorderWidth: 1.5,
-            lineJoin: LineJoin.ROUND,
-          ),
-        );
-        await _mapboxMap!.setCamera(
-          CameraOptions(center: _lahoreCenter, zoom: 12.6),
-        );
-      }
+      await _drawRoutePolyline(rawCoords, recenter: true);
 
       final distanceMeters =
           (decoded['distanceMeters'] as num?)?.toDouble() ?? 0.0;
@@ -566,11 +657,22 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
       if (!mounted) return;
       setState(() {
         _isCalculatingRoute = false;
+        _hasRouteReady = true;
+        _isSimulatedTripActive = false;
+        _routeVersion = 1;
         _routeDistanceLabel =
             '${(distanceMeters / 1000).toStringAsFixed(2)} km (${distanceMeters.round()} m)';
         _routeEtaLabel = '${(durationSeconds / 60).toStringAsFixed(1)} min';
         _routeOriginLabel = routerOrigin;
-        _statusMessage = 'Route ready via $routerOrigin router.';
+        _remainingMeters = distanceMeters;
+        _remainingSeconds = durationSeconds;
+        _liveInstruction = '';
+        _progressStateLabel = '';
+        _rerouteStateLabel = '';
+        _pocEventLog
+          ..clear()
+          ..add('route_planned (v1 • $routerOrigin)');
+        _statusMessage = 'Route v1 ready via $routerOrigin router.';
       });
     } catch (e) {
       if (!mounted) return;
@@ -578,6 +680,179 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
         _isCalculatingRoute = false;
         _errorMessage = 'Route calculation failed: $e';
         _statusMessage = 'Route calculation failed.';
+      });
+    }
+  }
+
+  Future<void> _drawRoutePolyline(
+    List<dynamic> rawCoords, {
+    required bool recenter,
+  }) async {
+    final positions = <Position>[];
+    for (final item in rawCoords) {
+      if (item is List && item.length >= 2) {
+        final lng = (item[0] as num).toDouble();
+        final lat = (item[1] as num).toDouble();
+        positions.add(Position(lng, lat));
+      }
+    }
+
+    if (positions.length < 2) {
+      throw StateError('Route returned fewer than 2 coordinates.');
+    }
+
+    if (_mapboxMap != null) {
+      _routePolylineManager ??= await _mapboxMap!.annotations
+          .createPolylineAnnotationManager();
+      await _routePolylineManager!.deleteAll();
+      await _routePolylineManager!.create(
+        PolylineAnnotationOptions(
+          geometry: LineString(coordinates: positions),
+          lineColor: AppTheme.pakistanGreen.toARGB32(),
+          lineWidth: 5.5,
+          lineBorderColor: Colors.white.toARGB32(),
+          lineBorderWidth: 1.5,
+          lineJoin: LineJoin.ROUND,
+        ),
+      );
+      if (recenter) {
+        await _mapboxMap!.setCamera(
+          CameraOptions(center: _lahoreCenter, zoom: 12.6),
+        );
+      }
+    }
+  }
+
+  Future<void> _updateSimulatedPuck(
+    double lat,
+    double lng,
+    bool isOffRoad,
+  ) async {
+    if (_mapboxMap == null || _isUpdatingPuck) return;
+    _isUpdatingPuck = true;
+    try {
+      _puckManager ??= await _mapboxMap!.annotations
+          .createCircleAnnotationManager();
+      final point = Point(coordinates: Position(lng, lat));
+      final fillColor = (isOffRoad || _progressStateLabel == 'OFF_ROUTE')
+          ? AppTheme.warningColor.toARGB32()
+          : AppTheme.pakistanGreen.toARGB32();
+      if (_puckAnnotation == null) {
+        _puckAnnotation = await _puckManager!.create(
+          CircleAnnotationOptions(
+            geometry: point,
+            circleRadius: 7.5,
+            circleColor: fillColor,
+            circleStrokeColor: Colors.white.toARGB32(),
+            circleStrokeWidth: 2.5,
+          ),
+        );
+      } else {
+        _puckAnnotation!
+          ..geometry = point
+          ..circleColor = fillColor;
+        await _puckManager!.update(_puckAnnotation!);
+      }
+    } catch (e) {
+      debugPrint('Failed updating simulated puck: $e');
+    } finally {
+      _isUpdatingPuck = false;
+    }
+  }
+
+  Future<void> _startSimulatedTrip() async {
+    if (_isInitializing ||
+        _isDownloading ||
+        _isDownloadingRouting ||
+        _isCalculatingRoute ||
+        _isStartingTrip ||
+        _isSimulatedTripActive ||
+        _mapboxToken.isEmpty) {
+      return;
+    }
+
+    if (!_hasRouteReady) {
+      await _testModelTownToGulbergRoute();
+      if (!_hasRouteReady || !mounted) return;
+    }
+
+    setState(() {
+      _isStartingTrip = true;
+      _errorMessage = null;
+      _rerouteStateLabel = '';
+      _statusMessage = 'Starting simulated replay trip...';
+    });
+
+    try {
+      final result = await _navChannel.invokeMapMethod<String, dynamic>(
+        'startSimulatedTrip',
+        {'accessToken': _mapboxToken},
+      );
+      final version = (result?['routeVersion'] as num?)?.toInt() ?? 1;
+
+      if (!mounted) return;
+      setState(() {
+        _isStartingTrip = false;
+        _isSimulatedTripActive = true;
+        _routeVersion = version;
+        _progressStateLabel = 'TRACKING';
+        if (_liveInstruction.isEmpty) {
+          _liveInstruction = 'Proceed along planned Model Town → Gulberg route';
+        }
+        _pocEventLog.add('trip_started (v$version replay)');
+        _statusMessage = 'Simulated trip active (v$version).';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isStartingTrip = false;
+        _errorMessage = 'Start simulated trip failed: $e';
+        _statusMessage = 'Simulated trip failed to start.';
+      });
+    }
+  }
+
+  Future<void> _simulateOffRoute() async {
+    if (!_isSimulatedTripActive || _isStartingTrip) return;
+
+    setState(() {
+      _errorMessage = null;
+      _statusMessage =
+          'Injecting off-route coordinates inside Gulberg / Model Town box...';
+    });
+
+    try {
+      await _navChannel.invokeMapMethod<String, dynamic>('simulateOffRoute');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = 'Simulate off-route failed: $e';
+        _statusMessage = 'Simulate off-route failed.';
+      });
+    }
+  }
+
+  Future<void> _stopSimulatedTrip() async {
+    if (!_isSimulatedTripActive && !_isStartingTrip) return;
+
+    try {
+      await _navChannel.invokeMapMethod<String, dynamic>('stopSimulatedTrip');
+      await _puckManager?.deleteAll();
+      _puckAnnotation = null;
+
+      if (!mounted) return;
+      setState(() {
+        _isStartingTrip = false;
+        _isSimulatedTripActive = false;
+        _progressStateLabel = 'STOPPED';
+        _rerouteStateLabel = '';
+        _pocEventLog.add('trip_stopped');
+        _statusMessage = 'Simulated trip stopped.';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = 'Stop simulated trip failed: $e';
       });
     }
   }
@@ -774,7 +1049,9 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
         _isInitializing ||
         _isDownloading ||
         _isDownloadingRouting ||
-        _isCalculatingRoute;
+        _isCalculatingRoute ||
+        _isStartingTrip;
+    final bool tripLocksPackageOps = busy || _isSimulatedTripActive;
 
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: maxHeight),
@@ -843,6 +1120,10 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
                 const SizedBox(height: 8),
                 _buildRouteResultBanner(),
               ],
+              if (_isSimulatedTripActive || _pocEventLog.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                _buildLiveGuidanceBanner(),
+              ],
               if (_errorMessage != null) ...[
                 const SizedBox(height: 8),
                 Container(
@@ -875,7 +1156,7 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
                 runSpacing: 8,
                 children: [
                   ElevatedButton.icon(
-                    onPressed: (busy || _mapboxToken.isEmpty)
+                    onPressed: (tripLocksPackageOps || _mapboxToken.isEmpty)
                         ? null
                         : _downloadTestRegion,
                     style: ElevatedButton.styleFrom(
@@ -902,7 +1183,7 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
                     ),
                   ),
                   ElevatedButton.icon(
-                    onPressed: (busy || _mapboxToken.isEmpty)
+                    onPressed: (tripLocksPackageOps || _mapboxToken.isEmpty)
                         ? null
                         : _downloadRoutingTiles,
                     style: ElevatedButton.styleFrom(
@@ -929,7 +1210,7 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
                     ),
                   ),
                   ElevatedButton.icon(
-                    onPressed: (busy || _mapboxToken.isEmpty)
+                    onPressed: (tripLocksPackageOps || _mapboxToken.isEmpty)
                         ? null
                         : _testModelTownToGulbergRoute,
                     style: ElevatedButton.styleFrom(
@@ -946,6 +1227,66 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
                           ? 'Routing...'
                           : 'Test Route (Model Town → Gulberg)',
                       style: const TextStyle(fontSize: 12.5),
+                    ),
+                  ),
+                  ElevatedButton.icon(
+                    onPressed:
+                        (busy ||
+                            _isSimulatedTripActive ||
+                            _mapboxToken.isEmpty)
+                        ? null
+                        : _startSimulatedTrip,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.pakistanGreen,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                    ),
+                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                    label: Text(
+                      _isStartingTrip ? 'Starting...' : 'Start Simulated Trip',
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: (_isSimulatedTripActive && !busy)
+                        ? _simulateOffRoute
+                        : null,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppTheme.warningColor,
+                      side: BorderSide(
+                        color: _isSimulatedTripActive
+                            ? AppTheme.warningColor.withValues(alpha: 0.6)
+                            : AppTheme.textSecondary.withValues(alpha: 0.25),
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                    ),
+                    icon: const Icon(Icons.wrong_location_rounded, size: 18),
+                    label: const Text(
+                      'Simulate Off-Route',
+                      style: TextStyle(fontSize: 12.5),
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _isSimulatedTripActive
+                        ? _stopSimulatedTrip
+                        : null,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppTheme.textPrimary,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                    ),
+                    icon: const Icon(Icons.stop_rounded, size: 18),
+                    label: const Text(
+                      'Stop Simulated Trip',
+                      style: TextStyle(fontSize: 12.5),
                     ),
                   ),
                   OutlinedButton.icon(
@@ -974,7 +1315,7 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
                   ),
                   if (_hasDownloadedRegion)
                     OutlinedButton.icon(
-                      onPressed: busy ? null : _deleteTestRegion,
+                      onPressed: tripLocksPackageOps ? null : _deleteTestRegion,
                       style: OutlinedButton.styleFrom(
                         foregroundColor: AppTheme.textPrimary,
                         side: BorderSide(
@@ -993,7 +1334,9 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
                     ),
                   if (_hasRoutingRegion)
                     OutlinedButton.icon(
-                      onPressed: busy ? null : _deleteRoutingRegion,
+                      onPressed: tripLocksPackageOps
+                          ? null
+                          : _deleteRoutingRegion,
                       style: OutlinedButton.styleFrom(
                         foregroundColor: AppTheme.textPrimary,
                         side: BorderSide(
@@ -1015,6 +1358,95 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildLiveGuidanceBanner() {
+    final bool isOffRouteState = _progressStateLabel == 'OFF_ROUTE';
+    final Color accentColor =
+        isOffRouteState ? AppTheme.warningColor : AppTheme.pakistanGreen;
+    final String remText =
+        (_remainingMeters != null && _remainingSeconds != null)
+        ? '${(_remainingMeters! / 1000).toStringAsFixed(2)} km • ${(_remainingSeconds! / 60).toStringAsFixed(1)} min left'
+        : 'Waiting for progress...';
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: accentColor.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+        border: Border.all(color: accentColor.withValues(alpha: 0.32)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                isOffRouteState
+                    ? Icons.alt_route_rounded
+                    : Icons.navigation_rounded,
+                size: 16,
+                color: accentColor,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Route v$_routeVersion • ${_progressStateLabel.isEmpty ? 'READY' : _progressStateLabel}${_rerouteStateLabel.isEmpty ? '' : ' • $_rerouteStateLabel'}',
+                  style: AppTheme.captionStyle.copyWith(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: accentColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_liveInstruction.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              _liveInstruction,
+              style: AppTheme.bodyStyle.copyWith(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              remText,
+              style: AppTheme.captionStyle.copyWith(fontSize: 11),
+            ),
+          ],
+          if (_pocEventLog.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: _pocEventLog
+                  .map(
+                    (entry) => Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: AppTheme.textSecondary.withValues(alpha: 0.2),
+                        ),
+                      ),
+                      child: Text(
+                        entry,
+                        style: AppTheme.captionStyle.copyWith(fontSize: 10.5),
+                      ),
+                    ),
+                  )
+                  .toList(),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -1047,7 +1479,7 @@ class _MapboxPocScreenState extends State<MapboxPocScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Model Town → Gulberg: $_routeDistanceLabel • ETA $_routeEtaLabel',
+                  'Model Town → Gulberg (v$_routeVersion): $_routeDistanceLabel • ETA $_routeEtaLabel',
                   style: AppTheme.captionStyle.copyWith(
                     color: AppTheme.textPrimary,
                     fontWeight: FontWeight.w600,

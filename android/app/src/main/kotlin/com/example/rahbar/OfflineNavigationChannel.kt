@@ -12,9 +12,11 @@ import com.mapbox.common.MapboxOptions
 import com.mapbox.common.NetworkRestriction
 import com.mapbox.common.TileRegionLoadOptions
 import com.mapbox.common.TileStore
+import com.mapbox.common.location.Location
 import com.mapbox.geojson.Point
 import com.mapbox.geojson.Polygon
 import com.mapbox.geojson.utils.PolylineUtils
+import com.mapbox.navigation.base.ExperimentalPreviewMapboxNavigationAPI
 import com.mapbox.navigation.base.extensions.applyDefaultNavigationOptions
 import com.mapbox.navigation.base.options.NavigationOptions
 import com.mapbox.navigation.base.options.RoutingTilesOptions
@@ -22,26 +24,46 @@ import com.mapbox.navigation.base.route.NavigationRoute
 import com.mapbox.navigation.base.route.NavigationRouterCallback
 import com.mapbox.navigation.base.route.RouterFailure
 import com.mapbox.navigation.base.route.RouterOrigin
+import com.mapbox.navigation.base.trip.model.RouteProgress
 import com.mapbox.navigation.core.MapboxNavigation
 import com.mapbox.navigation.core.MapboxNavigationProvider
+import com.mapbox.navigation.core.directions.session.RoutesExtra
+import com.mapbox.navigation.core.directions.session.RoutesObserver
+import com.mapbox.navigation.core.replay.history.ReplayEventLocation
+import com.mapbox.navigation.core.replay.history.ReplayEventUpdateLocation
+import com.mapbox.navigation.core.replay.route.ReplayRouteMapper
+import com.mapbox.navigation.core.reroute.RerouteController
+import com.mapbox.navigation.core.reroute.RerouteState
+import com.mapbox.navigation.core.trip.session.LocationMatcherResult
+import com.mapbox.navigation.core.trip.session.LocationObserver
+import com.mapbox.navigation.core.trip.session.OffRouteObserver
+import com.mapbox.navigation.core.trip.session.RouteProgressObserver
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.pow
 
 /**
- * Batch 3 Proof-of-Concept native bridge between Flutter and Mapbox Navigation SDK v3.
+ * Batch 3 & 3B Proof-of-Concept native bridge between Flutter and Mapbox Navigation SDK v3.
  *
  * Shares the exact same [TileStore] instance used by `mapbox_maps_flutter` so downloaded
- * routing tiles sit alongside offline map tiles and support offline route calculation.
+ * routing tiles support offline route calculation, simulated replay guidance, off-route
+ * detection, and automatic offline rerouting without starting a real Android location FGS.
  */
+@OptIn(ExperimentalPreviewMapboxNavigationAPI::class)
 object OfflineNavigationChannel : MethodChannel.MethodCallHandler {
     private const val TAG = "RAHBAR_OFFLINE_NAV"
     const val METHOD_CHANNEL_NAME = "rahbar/offline_navigation"
     const val PROGRESS_CHANNEL_NAME = "rahbar/offline_navigation/progress"
+    const val EVENTS_CHANNEL_NAME = "rahbar/offline_navigation/events"
     const val DEFAULT_ROUTING_REGION_ID = "lahore-gulberg-modeltown-routing-poc"
 
     // Same ~6km x 7km Gulberg / Model Town bounding box used in Batch 1 MapboxPocScreen.
@@ -50,13 +72,158 @@ object OfflineNavigationChannel : MethodChannel.MethodCallHandler {
     private const val DEFAULT_MAX_LNG = 74.3700
     private const val DEFAULT_MAX_LAT = 31.5300
 
+    // Safe interior bounds (~1km margin from tile border) for off-route simulation.
+    private const val SAFE_OFF_ROUTE_MIN_LNG = 74.3150
+    private const val SAFE_OFF_ROUTE_MAX_LNG = 74.3600
+    private const val SAFE_OFF_ROUTE_MIN_LAT = 31.4750
+    private const val SAFE_OFF_ROUTE_MAX_LAT = 31.5200
+
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val replayRouteMapper = ReplayRouteMapper()
 
     private var appContext: Context? = null
     private var methodChannel: MethodChannel? = null
     private var progressEventChannel: EventChannel? = null
+    private var eventsEventChannel: EventChannel? = null
     private var progressSink: EventChannel.EventSink? = null
+    private var eventsSink: EventChannel.EventSink? = null
     private var activeDownloadCancelable: Cancelable? = null
+
+    private var lastCalculatedRoutes: List<NavigationRoute> = emptyList()
+    private var lastRoutePoints: List<Point> = emptyList()
+    private var lastEnhancedPoint: Point? = null
+    private var currentRouteVersion: Int = 0
+    private var isTripActive: Boolean = false
+    private var isOffRouteCurrently: Boolean = false
+    private var awaitingRerouteReplaySwitch: Boolean = false
+    private var lastRerouteRouterOrigin: String? = null
+    private var observersRegisteredOn: MapboxNavigation? = null
+
+    private val routeProgressObserver = RouteProgressObserver { progress ->
+        if (!isTripActive) return@RouteProgressObserver
+        emitRouteProgress(progress)
+    }
+
+    private val locationObserver = object : LocationObserver {
+        override fun onNewRawLocation(rawLocation: Location) {
+            // Replay/matcher location is used for map puck consistency.
+        }
+
+        override fun onNewLocationMatcherResult(locationMatcherResult: LocationMatcherResult) {
+            val loc = locationMatcherResult.enhancedLocation
+            lastEnhancedPoint = Point.fromLngLat(loc.longitude, loc.latitude)
+            if (!isTripActive) return
+            emitEvent(
+                hashMapOf(
+                    "type" to "location_update",
+                    "latitude" to loc.latitude,
+                    "longitude" to loc.longitude,
+                    "isOffRoad" to locationMatcherResult.isOffRoad
+                )
+            )
+        }
+    }
+
+    private val offRouteObserver = OffRouteObserver { isOffRoute ->
+        if (!isTripActive) return@OffRouteObserver
+        val wasOffRoute = isOffRouteCurrently
+        isOffRouteCurrently = isOffRoute
+        if (!wasOffRoute && isOffRoute) {
+            emitEvent(
+                hashMapOf(
+                    "type" to "route_deviation",
+                    "eventType" to "route_deviation",
+                    "isOffRoute" to true,
+                    "routeVersionBefore" to currentRouteVersion,
+                    "latitude" to lastEnhancedPoint?.latitude(),
+                    "longitude" to lastEnhancedPoint?.longitude(),
+                    "occurredAtUtc" to currentUtcIso8601()
+                )
+            )
+        }
+    }
+
+    private val rerouteStateObserver = RerouteController.RerouteStateObserver { state ->
+        if (!isTripActive) return@RerouteStateObserver
+        val payload = hashMapOf<String, Any?>(
+            "type" to "reroute_state",
+            "occurredAtUtc" to currentUtcIso8601()
+        )
+        when (state) {
+            is RerouteState.Idle -> {
+                payload["state"] = "IDLE"
+            }
+            is RerouteState.FetchingRoute -> {
+                payload["state"] = "FETCHING_ROUTE"
+            }
+            is RerouteState.RouteFetched -> {
+                lastRerouteRouterOrigin = state.routerOrigin
+                payload["state"] = "ROUTE_FETCHED"
+                payload["routerOrigin"] = state.routerOrigin
+            }
+            is RerouteState.Failed -> {
+                awaitingRerouteReplaySwitch = false
+                payload["state"] = "FAILED"
+                payload["message"] = state.message
+            }
+            is RerouteState.Interrupted -> {
+                payload["state"] = "INTERRUPTED"
+            }
+            else -> {
+                payload["state"] = state.toString()
+            }
+        }
+        emitEvent(payload)
+    }
+
+    private val routesObserver = RoutesObserver { result ->
+        if (!isTripActive) return@RoutesObserver
+        if (result.reason == RoutesExtra.ROUTES_UPDATE_REASON_REROUTE &&
+            result.navigationRoutes.isNotEmpty()
+        ) {
+            val newRoutes = result.navigationRoutes
+            val primaryRoute = newRoutes.first()
+            val prevVersion = currentRouteVersion
+            currentRouteVersion = prevVersion + 1
+            lastCalculatedRoutes = newRoutes
+            lastRoutePoints = decodeRoutePoints(primaryRoute)
+
+            val origin = (lastRerouteRouterOrigin ?: primaryRoute.origin)
+                .ifBlank { RouterOrigin.OFFLINE }
+            lastRerouteRouterOrigin = null
+
+            val routeJson = serializeRoutePayload(primaryRoute, origin)
+            emitEvent(
+                hashMapOf(
+                    "type" to "route_recalculated",
+                    "eventType" to "route_recalculated",
+                    "routeVersionBefore" to prevVersion,
+                    "routeVersionAfter" to currentRouteVersion,
+                    "routerOrigin" to origin,
+                    "distanceMeters" to (primaryRoute.directionsRoute.distance() ?: 0.0),
+                    "durationSeconds" to (primaryRoute.directionsRoute.duration() ?: 0.0),
+                    "routePayloadJson" to routeJson,
+                    "occurredAtUtc" to currentUtcIso8601()
+                )
+            )
+
+            if (awaitingRerouteReplaySwitch && MapboxNavigationProvider.isCreated()) {
+                awaitingRerouteReplaySwitch = false
+                val nav = MapboxNavigationProvider.retrieve()
+                val reroutedEvents =
+                    replayRouteMapper.mapDirectionsRouteGeometry(primaryRoute.directionsRoute)
+                if (reroutedEvents.isNotEmpty()) {
+                    val replayer = nav.mapboxReplayer
+                    replayer.stop()
+                    replayer.clearEvents()
+                    replayer.pushEvents(reroutedEvents)
+                    replayer.playbackSpeed(1.5)
+                    replayer.playFirstLocation()
+                    replayer.play()
+                }
+            }
+        }
+    }
 
     fun registerWith(context: Context, binaryMessenger: BinaryMessenger) {
         appContext = context.applicationContext
@@ -80,6 +247,21 @@ object OfflineNavigationChannel : MethodChannel.MethodCallHandler {
                 }
             )
         }
+
+        eventsEventChannel?.setStreamHandler(null)
+        eventsEventChannel = EventChannel(binaryMessenger, EVENTS_CHANNEL_NAME).also {
+            it.setStreamHandler(
+                object : EventChannel.StreamHandler {
+                    override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                        eventsSink = events
+                    }
+
+                    override fun onCancel(arguments: Any?) {
+                        eventsSink = null
+                    }
+                }
+            )
+        }
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -88,6 +270,9 @@ object OfflineNavigationChannel : MethodChannel.MethodCallHandler {
             "downloadRoutingRegion" -> handleDownloadRoutingRegion(call, result)
             "calculateRoute" -> handleCalculateRoute(call, result)
             "deleteRoutingRegion" -> handleDeleteRoutingRegion(call, result)
+            "startSimulatedTrip" -> handleStartSimulatedTrip(call, result)
+            "simulateOffRoute" -> handleSimulateOffRoute(call, result)
+            "stopSimulatedTrip" -> handleStopSimulatedTrip(result)
             else -> result.notImplemented()
         }
     }
@@ -297,6 +482,10 @@ object OfflineNavigationChannel : MethodChannel.MethodCallHandler {
 
         try {
             val navigation = ensureNavigation(accessToken)
+            if (isTripActive) {
+                stopSimulatedTripInternal(navigation)
+            }
+
             val origin = Point.fromLngLat(originLng, originLat)
             val destination = Point.fromLngLat(destLng, destLat)
 
@@ -327,6 +516,9 @@ object OfflineNavigationChannel : MethodChannel.MethodCallHandler {
                             }
 
                             try {
+                                lastCalculatedRoutes = routes
+                                currentRouteVersion = 1
+                                lastRoutePoints = decodeRoutePoints(primaryRoute)
                                 val payloadJson = serializeRoutePayload(primaryRoute, routerOrigin)
                                 result.success(payloadJson)
                             } catch (t: Throwable) {
@@ -379,10 +571,262 @@ object OfflineNavigationChannel : MethodChannel.MethodCallHandler {
         }
     }
 
-    private fun serializeRoutePayload(
-        navigationRoute: NavigationRoute,
-        routerOrigin: String
-    ): String {
+    private fun handleStartSimulatedTrip(call: MethodCall, result: MethodChannel.Result) {
+        val accessToken = call.argument<String>("accessToken")
+        try {
+            val navigation = ensureNavigation(accessToken)
+            val routes = lastCalculatedRoutes
+            val primaryRoute = routes.firstOrNull()
+            if (primaryRoute == null) {
+                result.error(
+                    "NO_ROUTE_READY",
+                    "Calculate a route first before starting simulated trip.",
+                    null
+                )
+                return
+            }
+
+            stopSimulatedTripInternal(navigation)
+
+            registerTripObservers(navigation)
+            navigation.setRerouteEnabled(true)
+            isOffRouteCurrently = false
+            awaitingRerouteReplaySwitch = false
+            lastRerouteRouterOrigin = null
+            if (currentRouteVersion <= 0) {
+                currentRouteVersion = 1
+            }
+            if (lastRoutePoints.isEmpty()) {
+                lastRoutePoints = decodeRoutePoints(primaryRoute)
+            }
+
+            // Explicit withForegroundService = false avoids location permission checks
+            // and keeps NavigationNotificationService unstarted while RahbarProtectionService
+            // continues running separately.
+            navigation.startReplayTripSession(false)
+            navigation.setNavigationRoutes(routes)
+
+            val replayEvents =
+                replayRouteMapper.mapDirectionsRouteGeometry(primaryRoute.directionsRoute)
+            val replayer = navigation.mapboxReplayer
+            replayer.stop()
+            replayer.clearEvents()
+            replayer.pushEvents(replayEvents)
+            replayer.playbackSpeed(1.5)
+            replayer.playFirstLocation()
+            replayer.play()
+
+            isTripActive = true
+            result.success(
+                hashMapOf(
+                    "started" to true,
+                    "routeVersion" to currentRouteVersion,
+                    "replayEventsCount" to replayEvents.size,
+                    "routerOrigin" to primaryRoute.origin
+                )
+            )
+        } catch (t: Throwable) {
+            result.error("START_REPLAY_ERROR", t.message ?: t.toString(), null)
+        }
+    }
+
+    private fun handleSimulateOffRoute(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            if (!MapboxNavigationProvider.isCreated() || !isTripActive) {
+                result.error(
+                    "TRIP_NOT_ACTIVE",
+                    "Start the simulated trip before simulating an off-route event.",
+                    null
+                )
+                return
+            }
+
+            val navigation = MapboxNavigationProvider.retrieve()
+            val explicitLat = call.argument<Double>("latitude")
+            val explicitLng = call.argument<Double>("longitude")
+
+            val startPoint = if (explicitLat != null && explicitLng != null) {
+                Point.fromLngLat(explicitLng, explicitLat)
+            } else {
+                selectOffRouteStartPoint()
+            }
+
+            // Push a realistic 10-step northbound track (~9m every 0.8s, ~40 km/h) so
+            // Navigator's map-matcher registers sustained off-route travel rather than
+            // filtering a single GPS jump as noise.
+            val offRouteEvents = buildList {
+                for (step in 0 until 10) {
+                    val lat = (startPoint.latitude() + step * 0.00008)
+                        .coerceIn(SAFE_OFF_ROUTE_MIN_LAT, SAFE_OFF_ROUTE_MAX_LAT)
+                    val lng = (startPoint.longitude() + step * 0.00002)
+                        .coerceIn(SAFE_OFF_ROUTE_MIN_LNG, SAFE_OFF_ROUTE_MAX_LNG)
+                    val t = step * 0.8
+                    add(
+                        ReplayEventUpdateLocation(
+                            t,
+                            ReplayEventLocation(
+                                lng,
+                                lat,
+                                "ReplayOffRoute",
+                                t,
+                                217.0,
+                                5.0,
+                                15.0,
+                                11.1
+                            )
+                        )
+                    )
+                }
+            }
+
+            awaitingRerouteReplaySwitch = true
+            val replayer = navigation.mapboxReplayer
+            replayer.stop()
+            replayer.clearEvents()
+            replayer.pushEvents(offRouteEvents)
+            replayer.playbackSpeed(1.5)
+            replayer.playFirstLocation()
+            replayer.play()
+
+            result.success(
+                hashMapOf(
+                    "triggered" to true,
+                    "startLat" to startPoint.latitude(),
+                    "startLng" to startPoint.longitude(),
+                    "pointsPushed" to offRouteEvents.size
+                )
+            )
+        } catch (t: Throwable) {
+            awaitingRerouteReplaySwitch = false
+            result.error("SIMULATE_OFF_ROUTE_ERROR", t.message ?: t.toString(), null)
+        }
+    }
+
+    private fun handleStopSimulatedTrip(result: MethodChannel.Result) {
+        try {
+            if (MapboxNavigationProvider.isCreated()) {
+                stopSimulatedTripInternal(MapboxNavigationProvider.retrieve())
+            } else {
+                isTripActive = false
+                isOffRouteCurrently = false
+                awaitingRerouteReplaySwitch = false
+            }
+            result.success(hashMapOf("stopped" to true))
+        } catch (t: Throwable) {
+            result.error("STOP_REPLAY_ERROR", t.message ?: t.toString(), null)
+        }
+    }
+
+    private fun stopSimulatedTripInternal(navigation: MapboxNavigation) {
+        isTripActive = false
+        isOffRouteCurrently = false
+        awaitingRerouteReplaySwitch = false
+        lastRerouteRouterOrigin = null
+
+        unregisterTripObservers(navigation)
+        navigation.mapboxReplayer.stop()
+        navigation.mapboxReplayer.clearEvents()
+        navigation.mapboxReplayer.finish()
+        navigation.setNavigationRoutes(emptyList())
+        navigation.stopTripSession()
+    }
+
+    private fun registerTripObservers(navigation: MapboxNavigation) {
+        unregisterTripObservers(navigation)
+        navigation.registerRouteProgressObserver(routeProgressObserver)
+        navigation.registerLocationObserver(locationObserver)
+        navigation.registerOffRouteObserver(offRouteObserver)
+        navigation.registerRoutesObserver(routesObserver)
+        navigation.getRerouteController()?.registerRerouteStateObserver(rerouteStateObserver)
+        observersRegisteredOn = navigation
+    }
+
+    private fun unregisterTripObservers(navigation: MapboxNavigation) {
+        val target = observersRegisteredOn ?: navigation
+        target.unregisterRouteProgressObserver(routeProgressObserver)
+        target.unregisterLocationObserver(locationObserver)
+        target.unregisterOffRouteObserver(offRouteObserver)
+        target.unregisterRoutesObserver(routesObserver)
+        target.getRerouteController()?.unregisterRerouteStateObserver(rerouteStateObserver)
+        observersRegisteredOn = null
+    }
+
+    private fun selectOffRouteStartPoint(): Point {
+        val anchor = lastEnhancedPoint?.takeIf { point ->
+            point.longitude() in SAFE_OFF_ROUTE_MIN_LNG..SAFE_OFF_ROUTE_MAX_LNG &&
+                point.latitude() in SAFE_OFF_ROUTE_MIN_LAT..SAFE_OFF_ROUTE_MAX_LAT
+        } ?: lastRoutePoints.getOrNull((lastRoutePoints.size * 0.35).toInt())
+        ?: Point.fromLngLat(74.3318, 31.4950)
+
+        // Test parallel east/west displaced coordinates + two interior Lahore corridors
+        // (Garden Town Barkat Market west vs Gulberg II/Cavalry east), picking whichever
+        // is farthest from all vertices of the current planned route.
+        val candidates = listOf(
+            Point.fromLngLat(
+                (anchor.longitude() - 0.0060).coerceIn(SAFE_OFF_ROUTE_MIN_LNG, SAFE_OFF_ROUTE_MAX_LNG),
+                anchor.latitude().coerceIn(SAFE_OFF_ROUTE_MIN_LAT, SAFE_OFF_ROUTE_MAX_LAT)
+            ),
+            Point.fromLngLat(
+                (anchor.longitude() + 0.0060).coerceIn(SAFE_OFF_ROUTE_MIN_LNG, SAFE_OFF_ROUTE_MAX_LNG),
+                anchor.latitude().coerceIn(SAFE_OFF_ROUTE_MIN_LAT, SAFE_OFF_ROUTE_MAX_LAT)
+            ),
+            Point.fromLngLat(74.3195, 31.5005), // Barkat Market / Garden Town road grid
+            Point.fromLngLat(74.3535, 31.5030)  // Gulberg II / Ghalib Market road grid
+        )
+
+        if (lastRoutePoints.isEmpty()) {
+            return candidates.first()
+        }
+
+        return candidates.maxByOrNull { candidate ->
+            lastRoutePoints.minOf { routePt ->
+                (candidate.latitude() - routePt.latitude()).pow(2) +
+                    (candidate.longitude() - routePt.longitude()).pow(2)
+            }
+        } ?: candidates.first()
+    }
+
+    private fun emitRouteProgress(progress: RouteProgress) {
+        val bannerPrimary = progress.bannerInstructions?.primary()
+        val currentStepManeuver = progress.currentLegProgress?.currentStepProgress?.step?.maneuver()
+        val upcomingStepManeuver = progress.currentLegProgress?.upcomingStep?.maneuver()
+
+        val instruction = bannerPrimary?.text()?.takeIf { it.isNotBlank() }
+            ?: currentStepManeuver?.instruction()?.takeIf { it.isNotBlank() }
+            ?: upcomingStepManeuver?.instruction()?.takeIf { it.isNotBlank() }
+            ?: "Continue along planned route"
+
+        val stepDist = progress.currentLegProgress?.currentStepProgress?.distanceRemaining ?: 0f
+
+        emitEvent(
+            hashMapOf(
+                "type" to "route_progress",
+                "instruction" to instruction,
+                "maneuverType" to (bannerPrimary?.type() ?: currentStepManeuver?.type()),
+                "maneuverModifier" to (bannerPrimary?.modifier() ?: currentStepManeuver?.modifier()),
+                "stepDistanceRemainingMeters" to stepDist.toDouble(),
+                "distanceRemainingMeters" to progress.distanceRemaining.toDouble(),
+                "durationRemainingSeconds" to progress.durationRemaining,
+                "fractionTraveled" to progress.fractionTraveled.toDouble(),
+                "progressState" to progress.currentState.name,
+                "routeVersion" to currentRouteVersion
+            )
+        )
+    }
+
+    private fun emitEvent(event: Map<String, Any?>) {
+        mainHandler.post {
+            eventsSink?.success(event)
+        }
+    }
+
+    private fun currentUtcIso8601(): String {
+        val formatter = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        formatter.timeZone = TimeZone.getTimeZone("UTC")
+        return formatter.format(Date())
+    }
+
+    private fun decodeRoutePoints(navigationRoute: NavigationRoute): List<Point> {
         val directionsRoute = navigationRoute.directionsRoute
         val encodedGeometry = directionsRoute.geometry()
             ?: throw IllegalStateException("Calculated route is missing geometry.")
@@ -393,8 +837,15 @@ object OfflineNavigationChannel : MethodChannel.MethodCallHandler {
             } else {
                 6
             }
+        return PolylineUtils.decode(encodedGeometry, precision)
+    }
 
-        val points = PolylineUtils.decode(encodedGeometry, precision)
+    private fun serializeRoutePayload(
+        navigationRoute: NavigationRoute,
+        routerOrigin: String
+    ): String {
+        val directionsRoute = navigationRoute.directionsRoute
+        val points = decodeRoutePoints(navigationRoute)
         val coordinatesArray = JSONArray()
         for (point in points) {
             val pair = JSONArray()
