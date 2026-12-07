@@ -1,8 +1,13 @@
 package com.example.rahbar
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.StatFs
+import android.os.storage.StorageManager
 import android.util.Log
 import com.mapbox.api.directions.v5.DirectionsCriteria
 import com.mapbox.api.directions.v5.models.RouteOptions
@@ -48,6 +53,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.pow
 
@@ -87,7 +93,7 @@ object OfflineNavigationChannel : MethodChannel.MethodCallHandler {
     private var eventsEventChannel: EventChannel? = null
     private var progressSink: EventChannel.EventSink? = null
     private var eventsSink: EventChannel.EventSink? = null
-    private var activeDownloadCancelable: Cancelable? = null
+    private val activeRoutingDownloads = ConcurrentHashMap<String, Cancelable>()
 
     private var lastCalculatedRoutes: List<NavigationRoute> = emptyList()
     private var lastRoutePoints: List<Point> = emptyList()
@@ -267,9 +273,13 @@ object OfflineNavigationChannel : MethodChannel.MethodCallHandler {
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "hasRoutingRegion" -> handleHasRoutingRegion(call, result)
+            "listRoutingRegions" -> handleListRoutingRegions(call, result)
             "downloadRoutingRegion" -> handleDownloadRoutingRegion(call, result)
+            "cancelRoutingDownload" -> handleCancelRoutingDownload(call, result)
             "calculateRoute" -> handleCalculateRoute(call, result)
             "deleteRoutingRegion" -> handleDeleteRoutingRegion(call, result)
+            "getDeviceStorageInfo" -> handleGetDeviceStorageInfo(result)
+            "isActiveNetworkMetered" -> handleIsActiveNetworkMetered(result)
             "startSimulatedTrip" -> handleStartSimulatedTrip(call, result)
             "simulateOffRoute" -> handleSimulateOffRoute(call, result)
             "stopSimulatedTrip" -> handleStopSimulatedTrip(result)
@@ -363,8 +373,21 @@ object OfflineNavigationChannel : MethodChannel.MethodCallHandler {
         val minLat = call.argument<Double>("minLat") ?: DEFAULT_MIN_LAT
         val maxLng = call.argument<Double>("maxLng") ?: DEFAULT_MAX_LNG
         val maxLat = call.argument<Double>("maxLat") ?: DEFAULT_MAX_LAT
+        val wifiOnly = call.argument<Boolean>("wifiOnly") ?: false
+        val province = call.argument<String>("province") ?: "Punjab"
+        val city = call.argument<String>("city") ?: "Lahore"
+        val zone = call.argument<String>("zone") ?: "Gulberg / Model Town Routing PoC"
         val accessToken = call.argument<String>("accessToken")
         val replied = AtomicBoolean(false)
+
+        if (activeRoutingDownloads.keys.any { it != regionId }) {
+            result.error(
+                "ROUTING_DOWNLOAD_BUSY",
+                "Another routing download is already in progress.",
+                null
+            )
+            return
+        }
 
         try {
             val navigation = ensureNavigation(accessToken)
@@ -382,22 +405,28 @@ object OfflineNavigationChannel : MethodChannel.MethodCallHandler {
 
             val metadata = Value.valueOf(
                 hashMapOf(
-                    "province" to Value.valueOf("Punjab"),
-                    "city" to Value.valueOf("Lahore"),
-                    "zone" to Value.valueOf("Gulberg / Model Town Routing PoC")
+                    "province" to Value.valueOf(province),
+                    "city" to Value.valueOf(city),
+                    "zone" to Value.valueOf(zone)
                 )
             )
+
+            val networkRestriction = if (wifiOnly) {
+                NetworkRestriction.DISALLOW_EXPENSIVE
+            } else {
+                NetworkRestriction.NONE
+            }
 
             val loadOptions = TileRegionLoadOptions.Builder()
                 .geometry(polygon)
                 .descriptors(listOf(descriptor))
                 .metadata(metadata)
                 .acceptExpired(true)
-                .networkRestriction(NetworkRestriction.NONE)
+                .networkRestriction(networkRestriction)
                 .build()
 
-            activeDownloadCancelable?.cancel()
-            activeDownloadCancelable = tileStore.loadTileRegion(
+            activeRoutingDownloads.remove(regionId)?.cancel()
+            val cancelable = tileStore.loadTileRegion(
                 regionId,
                 loadOptions,
                 { progress ->
@@ -423,7 +452,7 @@ object OfflineNavigationChannel : MethodChannel.MethodCallHandler {
                 },
                 { expected ->
                     mainHandler.post {
-                        activeDownloadCancelable = null
+                        activeRoutingDownloads.remove(regionId)
                         if (!replied.compareAndSet(false, true)) return@post
                         if (expected.isValue) {
                             val region = expected.value
@@ -445,20 +474,181 @@ object OfflineNavigationChannel : MethodChannel.MethodCallHandler {
                             }
                         } else {
                             val err = expected.error
+                            val errType = err?.type?.name ?: "ERROR"
+                            val code = if (errType == "CANCELED") {
+                                "ROUTING_DOWNLOAD_CANCELED"
+                            } else {
+                                "ROUTING_DOWNLOAD_FAILED"
+                            }
                             result.error(
-                                "ROUTING_DOWNLOAD_FAILED",
-                                "${err?.type?.name ?: "ERROR"}: ${err?.message ?: "Routing download failed"}",
+                                code,
+                                "$errType: ${err?.message ?: "Routing download failed"}",
                                 null
                             )
                         }
                     }
                 }
             )
+            activeRoutingDownloads[regionId] = cancelable
         } catch (t: Throwable) {
-            activeDownloadCancelable = null
+            activeRoutingDownloads.remove(regionId)
             if (replied.compareAndSet(false, true)) {
                 result.error("ROUTING_DOWNLOAD_ERROR", t.message ?: t.toString(), null)
             }
+        }
+    }
+
+    private fun handleListRoutingRegions(call: MethodCall, result: MethodChannel.Result) {
+        val filterIds = call.argument<List<String>>("regionIds")?.toSet()
+        val replied = AtomicBoolean(false)
+
+        try {
+            val tileStore = getOrCreateSharedTileStore()
+            tileStore.getAllTileRegions { expected ->
+                mainHandler.post {
+                    if (!replied.compareAndSet(false, true)) return@post
+                    if (expected.isValue) {
+                        val regions = expected.value.orEmpty()
+                        val formatter = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                            timeZone = TimeZone.getTimeZone("UTC")
+                        }
+                        val mapped = regions
+                            .filter { region -> filterIds == null || filterIds.contains(region.id) }
+                            .map { region ->
+                                hashMapOf<String, Any?>(
+                                    "regionId" to region.id,
+                                    "completedResourceCount" to region.completedResourceCount,
+                                    "requiredResourceCount" to region.requiredResourceCount,
+                                    "completedResourceSize" to region.completedResourceSize,
+                                    "expiresIso" to region.expires?.let { formatter.format(it) }
+                                )
+                            }
+                        result.success(mapped)
+                    } else {
+                        val err = expected.error
+                        result.error(
+                            "LIST_ROUTING_REGIONS_FAILED",
+                            "${err?.type?.name ?: "ERROR"}: ${err?.message ?: "Failed listing TileStore regions"}",
+                            null
+                        )
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            if (replied.compareAndSet(false, true)) {
+                result.error("LIST_ROUTING_REGIONS_ERROR", t.message ?: t.toString(), null)
+            }
+        }
+    }
+
+    private fun handleCancelRoutingDownload(call: MethodCall, result: MethodChannel.Result) {
+        val regionId = call.argument<String>("regionId")
+        var canceledCount = 0
+
+        if (regionId != null) {
+            val cancelable = activeRoutingDownloads.remove(regionId)
+            if (cancelable != null) {
+                cancelable.cancel()
+                canceledCount = 1
+            }
+        } else {
+            val keys = activeRoutingDownloads.keys.toList()
+            for (key in keys) {
+                activeRoutingDownloads.remove(key)?.cancel()
+                canceledCount++
+            }
+        }
+
+        result.success(
+            hashMapOf(
+                "regionId" to regionId,
+                "canceled" to (canceledCount > 0),
+                "canceledCount" to canceledCount
+            )
+        )
+    }
+
+    private fun handleGetDeviceStorageInfo(result: MethodChannel.Result) {
+        val context = appContext
+        if (context == null) {
+            result.error("NO_CONTEXT", "Android Context is not attached.", null)
+            return
+        }
+
+        try {
+            val targetDir = context.filesDir
+            val statFs = StatFs(targetDir.absolutePath)
+            val totalBytes = statFs.totalBytes
+            var availableBytes = statFs.availableBytes
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val allocatable = runCatching {
+                    val storageManager =
+                        context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+                    storageManager?.let { sm ->
+                        val uuid = sm.getUuidForPath(targetDir)
+                        sm.getAllocatableBytes(uuid)
+                    }
+                }.getOrNull()
+                if (allocatable != null && allocatable > availableBytes) {
+                    availableBytes = allocatable
+                }
+            }
+
+            result.success(
+                hashMapOf(
+                    "availableBytes" to availableBytes,
+                    "totalBytes" to totalBytes,
+                    "path" to targetDir.absolutePath
+                )
+            )
+        } catch (t: Throwable) {
+            result.error("STORAGE_CHECK_ERROR", t.message ?: t.toString(), null)
+        }
+    }
+
+    private fun handleIsActiveNetworkMetered(result: MethodChannel.Result) {
+        val context = appContext
+        if (context == null) {
+            result.error("NO_CONTEXT", "Android Context is not attached.", null)
+            return
+        }
+
+        try {
+            val cm =
+                context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            if (cm == null) {
+                result.success(
+                    hashMapOf(
+                        "isConnected" to false,
+                        "isMetered" to true,
+                        "hasWifi" to false,
+                        "hasEthernet" to false
+                    )
+                )
+                return
+            }
+
+            val network = cm.activeNetwork
+            val caps = if (network != null) cm.getNetworkCapabilities(network) else null
+            val isConnected = caps != null &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val hasWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            val hasEthernet = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+            val isNotMetered =
+                caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+            val isMetered = cm.isActiveNetworkMetered || !isNotMetered
+
+            result.success(
+                hashMapOf(
+                    "isConnected" to isConnected,
+                    "isMetered" to isMetered,
+                    "hasWifi" to hasWifi,
+                    "hasEthernet" to hasEthernet
+                )
+            )
+        } catch (t: Throwable) {
+            result.error("NETWORK_CHECK_ERROR", t.message ?: t.toString(), null)
         }
     }
 
@@ -874,11 +1064,11 @@ object OfflineNavigationChannel : MethodChannel.MethodCallHandler {
         val replied = AtomicBoolean(false)
 
         try {
-            activeDownloadCancelable?.cancel()
-            activeDownloadCancelable = null
+            activeRoutingDownloads.remove(regionId)?.cancel()
 
             val tileStore = getOrCreateSharedTileStore()
             tileStore.removeTileRegion(regionId) { expected ->
+                tileStore.clearAmbientCache { _ -> }
                 mainHandler.post {
                     if (!replied.compareAndSet(false, true)) return@post
                     if (expected.isValue) {

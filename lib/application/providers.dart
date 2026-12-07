@@ -24,6 +24,9 @@ import '../data/mocks/mock_guardian_repository.dart';
 import '../domain/repositories/fake_call_repository.dart';
 import '../data/mocks/mock_fake_call_repository.dart';
 
+import '../domain/repositories/offline_map_repository.dart';
+import '../data/repositories/offline_map_repository_impl.dart';
+
 // Repositories
 final emergencyRepositoryProvider = Provider<EmergencyRepository>((ref) {
   return MockEmergencyRepository();
@@ -63,4 +66,10 @@ final platformTriggerServiceProvider = Provider<PlatformTriggerService>((ref) {
 
 final connectivityServiceProvider = Provider<ConnectivityService>((ref) {
   return ConnectivityServiceImpl();
+});
+
+final offlineMapRepositoryProvider = Provider<OfflineMapRepository>((ref) {
+  return OfflineMapRepositoryImpl(
+    connectivityService: ref.read(connectivityServiceProvider),
+  );
 });
