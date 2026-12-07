@@ -68,3 +68,24 @@
   - Verified offline route calculation for Model Town → Gulberg (`~7.1 km`, `13.2 min` ETA) returning `routerOrigin: OFFLINE (On-Device Routing Graph)` and rendering the route polyline cleanly while offline.
 - **Follow-up (Handoff Milestone 1):**
   - Live navigation session turn guidance, off-route callback (`OffRouteObserver`), and automatic offline rerouting remain to be validated before Batch 4 full province/city download UI.
+
+---
+
+## Entry #05 — Batch 5 Real GPS Service, Dedicated Location FGS & Live Mapbox TrackingScreen (Device Verified)
+- **Date:** 2026-12-07
+- **Branch:** `feat/tracking-batch5-real-gps`
+- **Type:** Live GPS Service, Foreground Location Notification & Mapbox UI Integration
+- **Status:** ✅ Verified on Physical Device (Samsung Galaxy A17, Android 17 / API 37, `compileSdk/targetSdk = 36`)
+
+### Summary of Changes
+- Added dedicated Android `location` foreground service (`android/app/src/main/kotlin/com/example/rahbar/RahbarLocationService.kt`, channel `"RahbarLocationChannel_v2"`, notification ID `1002`, `START_NOT_STICKY`, `FUSED_PROVIDER` guarded on API 31+ with `GPS_PROVIDER`/`NETWORK_PROVIDER` fallback, monochrome `android/app/src/main/res/drawable/ic_tracking_notification.xml`) and platform bridge (`android/app/src/main/kotlin/com/example/rahbar/RahbarLocationChannel.kt` on `rahbar/location_service` + `rahbar/location_service/updates`), declared in `android/app/src/main/AndroidManifest.xml` and registered in `MainActivity.kt`, keeping `RahbarProtectionService.kt` (`specialUse`, ID `1001`) and `SideButtonPatternDetector.kt` completely untouched.
+- Replaced `MockLocationService` with `AndroidLocationServiceImpl` (`lib/data/services/android_location_service_impl.dart`) in `lib/application/providers.dart`, added `lib/domain/models/location_fix.dart`, extended `lib/domain/services/location_service.dart`, and adapted `lib/application/telemetry_controller.dart` with Start/Pause/Resume/Stop controls, pre-start notification permission check, weak-GPS coordinate preservation (`> 35 m`), Haversine distance calculation, and Pakistan overview fallback (`30.3753, 69.3451`, zoom `4.8`) transitioning to auto-followed live GPS.
+- Replaced the `GridPaper` mock in `lib/presentation/tracking/tracking_screen.dart` with a live offline-capable Mapbox `MapWidget` (`MapboxStyles.STANDARD`, shared `TileStore`), live GPS puck (`CircleAnnotation`), manual pan/zoom pause + **Recenter** button, honest telemetry cards (removing fake `78%`/`540 m`/`10 m` placeholders), bilingual strings in `lib/application/locale_controller.dart`, and clean scale-bar/bottom-nav layout.
+
+### Verification
+- **Automated checks:**
+  - `flutter analyze`: Passed (`No issues found!`, `35.9s`).
+  - `flutter test test/application/telemetry_controller_test.dart test/application/emergency_controller_test.dart`: Passed (`9/9` passed: 6 telemetry + 3 emergency controller regression tests).
+  - `.\gradlew.bat :app:assembleDebug --no-daemon --max-workers=2`: Passed (`BUILD SUCCESSFUL`).
+- **Physical Samsung Galaxy A17 (Android 17 / API 37) verification:**
+  - Verified live `fused` GPS fix (`31.5851° N, 74.3488° E`), weak indoor signal detection (`100 m`, preserving last accurate timestamp), `RahbAR Live Location Active` and `RahbAR Location Tracking Paused` notifications coexisting cleanly with `RAHBAR Protection Active` (status-bar location indicator turning off immediately on Pause), locked-screen survival, offline mode tile rendering, and clean scale-bar and floating bottom-nav separation.
