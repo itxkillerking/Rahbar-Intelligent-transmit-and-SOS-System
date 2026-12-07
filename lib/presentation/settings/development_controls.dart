@@ -87,11 +87,11 @@ class DevelopmentControls extends ConsumerWidget {
               ),
               _buildControlAction(
                 icon: Icons.sync_rounded,
-                label: 'Simulate Sync',
+                label: 'Sync Outbox Now',
                 color: AppTheme.secondaryColor,
                 onTap: () {
-                  ref.read(telemetryControllerProvider.notifier).simulateSync();
-                  _showFeedback(context, 'Prototype synchronization complete', AppTheme.safeColor);
+                  ref.read(telemetryControllerProvider.notifier).syncNow();
+                  _showFeedback(context, 'Syncing pending trip outbox...', AppTheme.safeColor);
                 },
               ),
               _buildControlAction(

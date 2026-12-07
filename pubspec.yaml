@@ -41,6 +41,7 @@ flutter:
   assets:
     - assets/images/
     - assets/images/auth/
+    - assets/data/pakistan_places_offline.json
 flutter_launcher_icons:
   android: "ic_launcher"
   ios: false

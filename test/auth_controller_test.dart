@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rahbar/application/auth/auth_controller.dart';
 import 'package:rahbar/data/repositories/auth_repository.dart';
@@ -5,10 +9,34 @@ import 'package:rahbar/data/storage/token_storage.dart';
 import 'package:rahbar/domain/models/auth/auth_models.dart';
 import 'package:mocktail/mocktail.dart';
 
+String _buildTestJwt({required String sub, required DateTime expUtc}) {
+  final header = base64Url.encode(utf8.encode('{"alg":"HS256","typ":"JWT"}'));
+  final payload = base64Url.encode(
+    utf8.encode(
+      jsonEncode({
+        'sub': sub,
+        'exp': expUtc.millisecondsSinceEpoch ~/ 1000,
+        'type': 'refresh',
+      }),
+    ),
+  );
+  return '$header.$payload.sig';
+}
+
 class MockAuthRepository extends Mock implements AuthRepository {}
 class MockTokenStorage extends Mock implements TokenStorage {}
 
 void main() {
+  setUpAll(() {
+    registerFallbackValue(
+      UserProfile(
+        phoneNumber: '+923000000000',
+        phoneVerified: true,
+        profileCompleted: true,
+      ),
+    );
+  });
+
   late MockAuthRepository mockRepository;
   late MockTokenStorage mockStorage;
   late AuthController controller;
@@ -73,5 +101,85 @@ void main() {
     
     expect(controller.state.status, AuthState.unauthenticated);
     verify(() => mockRepository.logout()).called(1);
+  });
+
+  test('Bug Fix 3: concurrent verifyOtp calls invoke repository only once', () async {
+    when(() => mockRepository.requestOtp(any())).thenAnswer(
+      (_) async => OtpRequestResponse(message: 'OK', expiresIn: 60, resendAfter: 60),
+    );
+    await controller.requestOtp('03001234567');
+
+    final completer = Completer<TokenResponse>();
+    when(() => mockRepository.verifyOtp('03001234567', '123456'))
+        .thenAnswer((_) => completer.future);
+    when(() => mockStorage.saveTokens(
+          accessToken: any(named: 'accessToken'),
+          refreshToken: any(named: 'refreshToken'),
+        )).thenAnswer((_) async {});
+    when(() => mockRepository.getProfile()).thenAnswer(
+      (_) async => UserProfile(
+        phoneNumber: '+923001234567',
+        phoneVerified: true,
+        profileCompleted: true,
+      ),
+    );
+    when(() => mockStorage.saveCachedProfile(any())).thenAnswer((_) async {});
+
+    final f1 = controller.verifyOtp('123456');
+    final f2 = controller.verifyOtp('123456');
+
+    completer.complete(
+      TokenResponse(
+        accessToken: 'acc',
+        refreshToken: 'ref',
+        tokenType: 'bearer',
+        isNewUser: false,
+        profileCompleted: true,
+        nextStep: 'home',
+      ),
+    );
+    await Future.wait([f1, f2]);
+
+    verify(() => mockRepository.verifyOtp('03001234567', '123456')).called(1);
+    expect(controller.state.status, AuthState.authenticated);
+  });
+
+  test('Bug Fix 4: preserves 30-day session across offline/timeout cold start', () async {
+    final validRefresh = _buildTestJwt(
+      sub: 'user-uuid-30d',
+      expUtc: DateTime.now().toUtc().add(const Duration(days: 29)),
+    );
+    final cached = UserProfile(
+      phoneNumber: '+923001234567',
+      phoneVerified: true,
+      profileCompleted: true,
+      fullName: 'Sara Khan',
+    );
+
+    when(() => mockStorage.getRefreshToken()).thenAnswer((_) async => validRefresh);
+    when(() => mockStorage.getCachedProfile()).thenAnswer((_) async => cached);
+    when(() => mockRepository.getProfile())
+        .thenThrow(const SocketException('Offline'));
+
+    await controller.checkSession();
+
+    expect(controller.state.status, AuthState.authenticated);
+    expect(controller.state.profile?.fullName, 'Sara Khan');
+    verifyNever(() => mockStorage.clearTokens());
+  });
+
+  test('Bug Fix 4: logs out only on true 30-day refresh token expiration or cleared tokens', () async {
+    final expiredRefresh = _buildTestJwt(
+      sub: 'user-uuid-30d',
+      expUtc: DateTime.now().toUtc().subtract(const Duration(minutes: 5)),
+    );
+    when(() => mockStorage.getRefreshToken())
+        .thenAnswer((_) async => expiredRefresh);
+    when(() => mockStorage.clearTokens()).thenAnswer((_) async {});
+
+    await controller.checkSession();
+
+    expect(controller.state.status, AuthState.unauthenticated);
+    verify(() => mockStorage.clearTokens()).called(1);
   });
 }

@@ -1,9 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:logger/logger.dart';
 import 'package:rahbar/core/network/api_config.dart';
 import 'package:rahbar/data/storage/token_storage.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 final apiClientProvider = Provider<ApiClient>((ref) {
   return ApiClient(
@@ -24,24 +25,37 @@ class ApiException implements Exception {
 }
 
 class ApiClient {
+  static const Duration _requestTimeout = Duration(seconds: 15);
+
   final TokenStorage tokenStorage;
   final Logger logger;
   final http.Client _client;
 
-  ApiClient({required this.tokenStorage, required this.logger})
-      : _client = http.Client();
+  ApiClient({
+    required this.tokenStorage,
+    required this.logger,
+    http.Client? client,
+  }) : _client = client ?? http.Client();
 
-  bool _isRefreshing = false;
+  Future<bool>? _refreshFuture;
 
   Future<http.Response> get(String path, {bool requiresAuth = true}) async {
     return _request('GET', path, requiresAuth: requiresAuth);
   }
 
-  Future<http.Response> post(String path, {Map<String, dynamic>? body, bool requiresAuth = true}) async {
+  Future<http.Response> post(
+    String path, {
+    Map<String, dynamic>? body,
+    bool requiresAuth = true,
+  }) async {
     return _request('POST', path, body: body, requiresAuth: requiresAuth);
   }
 
-  Future<http.Response> patch(String path, {Map<String, dynamic>? body, bool requiresAuth = true}) async {
+  Future<http.Response> patch(
+    String path, {
+    Map<String, dynamic>? body,
+    bool requiresAuth = true,
+  }) async {
     return _request('PATCH', path, body: body, requiresAuth: requiresAuth);
   }
 
@@ -51,8 +65,8 @@ class ApiClient {
     Map<String, dynamic>? body,
     bool requiresAuth = true,
   }) async {
-    var uri = Uri.parse('${ApiConfig.baseUrl}$path');
-    var headers = {
+    final uri = Uri.parse('${ApiConfig.baseUrl}$path');
+    final headers = <String, String>{
       'Content-Type': 'application/json',
       'Accept': 'application/json',
     };
@@ -67,49 +81,64 @@ class ApiClient {
     http.Response response = await _sendWithMethod(method, uri, headers, body);
 
     if (requiresAuth && response.statusCode == 401) {
-      if (!_isRefreshing) {
-        _isRefreshing = true;
-        try {
-          final refreshed = await _refreshToken();
-          if (refreshed) {
-            final newToken = await tokenStorage.getAccessToken();
-            headers['Authorization'] = 'Bearer $newToken';
-            response = await _sendWithMethod(method, uri, headers, body);
-          } else {
-            await tokenStorage.clearTokens();
-            // Auth controller will handle logged out state 
-          }
-        } finally {
-          _isRefreshing = false;
+      // Share a single in-flight refresh across concurrent requests so refresh
+      // token rotation never races against itself.
+      final refreshInFlight = _refreshFuture ??= _performRefreshAndClearOnRevoke();
+      bool refreshed;
+      try {
+        refreshed = await refreshInFlight;
+      } finally {
+        if (identical(_refreshFuture, refreshInFlight)) {
+          _refreshFuture = null;
         }
-      } else {
-        // If already refreshing, another request might fail immediately.
-        // We could implement a queue, but standard requires simple lock for now.
       }
-    }
 
-    if (response.statusCode >= 400 && response.statusCode != 401) {
-      // Don't throw for 401, let the repository handle authentication failures
-      // But we can throw for 400, 422, etc or just return and let caller handle.
-      // Better to let caller handle 400s for form validation.
+      if (refreshed) {
+        final newToken = await tokenStorage.getAccessToken();
+        if (newToken != null) {
+          headers['Authorization'] = 'Bearer $newToken';
+        }
+        response = await _sendWithMethod(method, uri, headers, body);
+      }
     }
 
     return response;
   }
 
-  Future<http.Response> _sendWithMethod(String method, Uri uri, Map<String, String> headers, Map<String, dynamic>? body) async {
+  Future<bool> _performRefreshAndClearOnRevoke() async {
+    final refreshed = await _refreshToken();
+    if (!refreshed) {
+      await tokenStorage.clearTokens();
+    }
+    return refreshed;
+  }
+
+  Future<http.Response> _sendWithMethod(
+    String method,
+    Uri uri,
+    Map<String, String> headers,
+    Map<String, dynamic>? body,
+  ) async {
     final encodedBody = body != null ? jsonEncode(body) : null;
     switch (method) {
       case 'GET':
-        return _client.get(uri, headers: headers);
+        return _client.get(uri, headers: headers).timeout(_requestTimeout);
       case 'POST':
-        return _client.post(uri, headers: headers, body: encodedBody);
+        return _client
+            .post(uri, headers: headers, body: encodedBody)
+            .timeout(_requestTimeout);
       case 'PATCH':
-        return _client.patch(uri, headers: headers, body: encodedBody);
+        return _client
+            .patch(uri, headers: headers, body: encodedBody)
+            .timeout(_requestTimeout);
       case 'PUT':
-        return _client.put(uri, headers: headers, body: encodedBody);
+        return _client
+            .put(uri, headers: headers, body: encodedBody)
+            .timeout(_requestTimeout);
       case 'DELETE':
-        return _client.delete(uri, headers: headers, body: encodedBody);
+        return _client
+            .delete(uri, headers: headers, body: encodedBody)
+            .timeout(_requestTimeout);
       default:
         throw Exception('Unsupported method $method');
     }
@@ -121,11 +150,13 @@ class ApiClient {
 
     try {
       final uri = Uri.parse('${ApiConfig.baseUrl}/auth/refresh');
-      final response = await _client.post(
-        uri,
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'refresh_token': refresh}),
-      );
+      final response = await _client
+          .post(
+            uri,
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({'refresh_token': refresh}),
+          )
+          .timeout(_requestTimeout);
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -135,15 +166,16 @@ class ApiClient {
         );
         return true;
       }
-      // If server explicitly rejects (e.g., 401 or 403), return false to clear tokens.
+      // Only explicit auth rejection clears the 30-day session.
       if (response.statusCode == 401 || response.statusCode == 403) {
         return false;
       }
-      // For 500s or other errors, we should probably throw so we don't clear tokens.
-      throw Exception('Server error during refresh: ${response.statusCode}');
+      throw ApiException(
+        response.statusCode,
+        'Server error during refresh: ${response.statusCode}',
+      );
     } catch (e) {
-      logger.e("Refresh token request failed", error: e);
-      // Rethrow to prevent clearTokens from being called on network failure
+      logger.e('Refresh token request failed', error: e);
       rethrow;
     }
   }

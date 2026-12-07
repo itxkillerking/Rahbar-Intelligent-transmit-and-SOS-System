@@ -4,11 +4,26 @@ import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../domain/models/location_fix.dart';
+import '../../domain/models/place_label.dart';
 import '../../domain/models/tracking_persistence_models.dart';
 import '../../domain/repositories/tracking_persistence_repository.dart';
 import '../local/rahbar_tracking_database.dart';
 
 class SqliteTrackingRepository implements TrackingPersistenceRepository {
+  static const List<String> _keyEventDbValues = <String>[
+    'trip_started',
+    'destination_changed',
+    'route_deviation',
+    'route_recalculated',
+    'trip_paused',
+    'trip_resumed',
+    'trip_stopped',
+    'trip_completed',
+    'sos_activated',
+  ];
+
+  static const Duration _baseRetryDelay = Duration(seconds: 30);
+  static const Duration _maxRetryDelay = Duration(minutes: 15);
   final RahbarTrackingDatabase _database;
   final Uuid _uuid;
 
@@ -22,7 +37,7 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
   Future<int> countPendingOutbox() async {
     final db = await _database.database;
     final rows = await db.rawQuery(
-      "SELECT COUNT(*) AS cnt FROM sync_outbox WHERE status IN ('pending', 'retry_required')",
+      "SELECT COUNT(*) AS cnt FROM sync_outbox WHERE status IN ('pending', 'uploading', 'retry_required')",
     );
     return Sqflite.firstIntValue(rows) ?? 0;
   }
@@ -583,7 +598,7 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
       [trip.tripId],
     );
     final pendingOutboxRows = await db.rawQuery(
-      "SELECT COUNT(*) FROM sync_outbox WHERE trip_id = ? AND status IN ('pending', 'retry_required')",
+      "SELECT COUNT(*) FROM sync_outbox WHERE trip_id = ? AND status IN ('pending', 'uploading', 'retry_required')",
       [trip.tripId],
     );
     final eventRows = await db.query(
@@ -647,7 +662,7 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
       [trip.tripId],
     );
 
-    DateTime latest = trip.updatedAtUtc;
+    DateTime latest = trip.startedAtUtc;
     for (final rows in [pointRows, eventRows]) {
       final raw = rows.isNotEmpty ? rows.first['last_ts'] as String? : null;
       if (raw != null) {
@@ -658,5 +673,484 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
       }
     }
     return latest;
+  }
+
+  @override
+  Future<List<TripEventRecord>> getUnresolvedKeyEvents({int limit = 10}) async {
+    final db = await _database.database;
+    final placeholders = List.filled(_keyEventDbValues.length, '?').join(', ');
+    final rows = await db.query(
+      'trip_events',
+      where:
+          "(place_label IS NULL OR label_source = 'unresolved') AND latitude IS NOT NULL AND longitude IS NOT NULL AND event_type IN ($placeholders)",
+      whereArgs: _keyEventDbValues,
+      orderBy: 'occurred_at_utc DESC',
+      limit: limit,
+    );
+    return rows.map(TripEventRecord.fromMap).toList();
+  }
+
+  @override
+  Future<TripEventRecord?> updateEventPlaceLabel({
+    required String eventId,
+    required ResolvedPlaceLabel resolvedLabel,
+  }) async {
+    if (!resolvedLabel.canPersistToDatabase) {
+      throw ArgumentError(
+        'Refusing to persist non-permanent or unresolved label source: ${resolvedLabel.source.dbValue}',
+      );
+    }
+
+    final db = await _database.database;
+    final nowUtc = DateTime.now().toUtc();
+    final resolvedAt = (resolvedLabel.resolvedAtUtc ?? nowUtc).toUtc();
+    final cleanLabel = resolvedLabel.displayLabel!.trim();
+
+    TripEventRecord? updatedEvent;
+
+    await db.transaction((txn) async {
+      final rows = await txn.query(
+        'trip_events',
+        where: 'event_id = ?',
+        whereArgs: [eventId],
+        limit: 1,
+      );
+      if (rows.isEmpty) return;
+
+      final existing = TripEventRecord.fromMap(rows.first);
+      // Never downgrade a higher-authority permanent_mapbox label to approved_dataset.
+      if (existing.labelSource == PlaceLabelSource.permanentMapbox.dbValue &&
+          resolvedLabel.source == PlaceLabelSource.approvedDataset) {
+        updatedEvent = existing;
+        return;
+      }
+      if (existing.placeLabel == cleanLabel &&
+          existing.labelSource == resolvedLabel.source.dbValue) {
+        updatedEvent = existing;
+        return;
+      }
+
+      updatedEvent = TripEventRecord(
+        eventId: existing.eventId,
+        tripId: existing.tripId,
+        ownerUserId: existing.ownerUserId,
+        eventType: existing.eventType,
+        occurredAtUtc: existing.occurredAtUtc,
+        latitude: existing.latitude,
+        longitude: existing.longitude,
+        placeLabel: cleanLabel,
+        labelSource: resolvedLabel.source.dbValue,
+        resolvedAtUtc: resolvedAt,
+        oldValue: existing.oldValue,
+        newValue: existing.newValue,
+        routeVersionBefore: existing.routeVersionBefore,
+        routeVersionAfter: existing.routeVersionAfter,
+        payloadJson: existing.payloadJson,
+        syncStatus: SyncOutboxStatus.pending,
+      );
+
+      await txn.update(
+        'trip_events',
+        {
+          'place_label': cleanLabel,
+          'label_source': resolvedLabel.source.dbValue,
+          'resolved_at_utc': resolvedAt.toIso8601String(),
+          'sync_status': SyncOutboxStatus.pending.dbValue,
+        },
+        where: 'event_id = ?',
+        whereArgs: [eventId],
+      );
+
+      await _upsertOrEnqueueOutboxRecord(
+        txn,
+        entityType: OutboxEntityType.tripEvent,
+        entityId: updatedEvent!.eventId,
+        tripId: updatedEvent!.tripId,
+        payload: updatedEvent!.toOutboxPayload(),
+        timestampUtc: nowUtc,
+      );
+
+      if (existing.eventType == TripEventType.tripStarted ||
+          existing.eventType == TripEventType.tripCompleted) {
+        final tripRows = await txn.query(
+          'trips',
+          where: 'trip_id = ?',
+          whereArgs: [existing.tripId],
+          limit: 1,
+        );
+        if (tripRows.isNotEmpty) {
+          final existingTrip = TripRecord.fromMap(tripRows.first);
+          final shouldUpdateOrigin =
+              existing.eventType == TripEventType.tripStarted &&
+                  (existingTrip.originLabel == null ||
+                      existingTrip.originLabel!.trim().isEmpty ||
+                      resolvedLabel.source == PlaceLabelSource.permanentMapbox);
+          final shouldUpdateDest =
+              existing.eventType == TripEventType.tripCompleted &&
+                  (existingTrip.destinationLabel == null ||
+                      existingTrip.destinationLabel!.trim().isEmpty ||
+                      resolvedLabel.source == PlaceLabelSource.permanentMapbox);
+
+          if (shouldUpdateOrigin || shouldUpdateDest) {
+            final nextTrip = TripRecord(
+              tripId: existingTrip.tripId,
+              ownerUserId: existingTrip.ownerUserId,
+              status: existingTrip.status,
+              startedAtUtc: existingTrip.startedAtUtc,
+              endedAtUtc: existingTrip.endedAtUtc,
+              originLat: existingTrip.originLat,
+              originLng: existingTrip.originLng,
+              originLabel:
+                  shouldUpdateOrigin ? cleanLabel : existingTrip.originLabel,
+              destinationLat: existingTrip.destinationLat,
+              destinationLng: existingTrip.destinationLng,
+              destinationLabel: shouldUpdateDest
+                  ? cleanLabel
+                  : existingTrip.destinationLabel,
+              currentRouteVersion: existingTrip.currentRouteVersion,
+              offlinePackageId: existingTrip.offlinePackageId,
+              createdAtUtc: existingTrip.createdAtUtc,
+              updatedAtUtc: nowUtc,
+            );
+
+            await txn.update(
+              'trips',
+              {
+                'origin_label': nextTrip.originLabel,
+                'destination_label': nextTrip.destinationLabel,
+                'updated_at_utc': nowUtc.toIso8601String(),
+              },
+              where: 'trip_id = ?',
+              whereArgs: [existingTrip.tripId],
+            );
+
+            await _upsertOrEnqueueOutboxRecord(
+              txn,
+              entityType: OutboxEntityType.trip,
+              entityId: nextTrip.tripId,
+              tripId: nextTrip.tripId,
+              payload: nextTrip.toOutboxPayload(operation: 'update'),
+              timestampUtc: nowUtc,
+            );
+          }
+        }
+      }
+    });
+
+    return updatedEvent;
+  }
+
+  @override
+  Future<int> resetStaleUploadingOutbox() async {
+    final db = await _database.database;
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    int resetCount = 0;
+
+    await db.transaction((txn) async {
+      resetCount = await txn.update(
+        'sync_outbox',
+        {
+          'status': SyncOutboxStatus.pending.dbValue,
+          'updated_at_utc': nowIso,
+        },
+        where: "status = 'uploading'",
+      );
+
+      await txn.update(
+        'track_points',
+        {'sync_status': SyncOutboxStatus.pending.dbValue},
+        where: "sync_status = 'uploading'",
+      );
+      await txn.update(
+        'trip_events',
+        {'sync_status': SyncOutboxStatus.pending.dbValue},
+        where: "sync_status = 'uploading'",
+      );
+    });
+
+    return resetCount;
+  }
+
+  @override
+  Future<List<SyncOutboxRecord>> getDueOutboxItems({
+    DateTime? nowUtc,
+    bool includeDeferredRetries = false,
+    int limit = 250,
+  }) async {
+    final db = await _database.database;
+    final effectiveNow = (nowUtc ?? DateTime.now().toUtc()).toUtc().toIso8601String();
+
+    final String whereClause;
+    final List<Object?> whereArgs;
+    if (includeDeferredRetries) {
+      whereClause = "status IN ('pending', 'retry_required')";
+      whereArgs = const [];
+    } else {
+      whereClause =
+          "status = 'pending' OR (status = 'retry_required' AND (next_retry_at_utc IS NULL OR next_retry_at_utc <= ?))";
+      whereArgs = [effectiveNow];
+    }
+
+    final rows = await db.query(
+      'sync_outbox',
+      where: whereClause,
+      whereArgs: whereArgs,
+      orderBy:
+          "CASE entity_type WHEN 'trip' THEN 0 WHEN 'trip_route' THEN 1 WHEN 'trip_event' THEN 2 ELSE 3 END ASC, created_at_utc ASC",
+      limit: limit,
+    );
+    return rows.map(SyncOutboxRecord.fromMap).toList();
+  }
+
+  @override
+  Future<void> markOutboxItemsUploading(
+    List<String> outboxIds, {
+    DateTime? nowUtc,
+  }) async {
+    if (outboxIds.isEmpty) return;
+    final db = await _database.database;
+    final nowIso = (nowUtc ?? DateTime.now().toUtc()).toUtc().toIso8601String();
+
+    await db.transaction((txn) async {
+      final placeholders = List.filled(outboxIds.length, '?').join(', ');
+      final rows = await txn.query(
+        'sync_outbox',
+        columns: ['outbox_id', 'entity_type', 'entity_id'],
+        where: 'outbox_id IN ($placeholders)',
+        whereArgs: outboxIds,
+      );
+      if (rows.isEmpty) return;
+
+      await txn.update(
+        'sync_outbox',
+        {
+          'status': SyncOutboxStatus.uploading.dbValue,
+          'updated_at_utc': nowIso,
+        },
+        where: 'outbox_id IN ($placeholders)',
+        whereArgs: outboxIds,
+      );
+
+      final pointIds = <String>[];
+      final eventIds = <String>[];
+      for (final row in rows) {
+        final type = row['entity_type'] as String?;
+        final entityId = row['entity_id'] as String?;
+        if (entityId == null) continue;
+        if (type == OutboxEntityType.trackPoint.dbValue) {
+          pointIds.add(entityId);
+        } else if (type == OutboxEntityType.tripEvent.dbValue) {
+          eventIds.add(entityId);
+        }
+      }
+
+      if (pointIds.isNotEmpty) {
+        final pPlace = List.filled(pointIds.length, '?').join(', ');
+        await txn.update(
+          'track_points',
+          {'sync_status': SyncOutboxStatus.uploading.dbValue},
+          where: 'point_id IN ($pPlace)',
+          whereArgs: pointIds,
+        );
+      }
+
+      if (eventIds.isNotEmpty) {
+        final ePlace = List.filled(eventIds.length, '?').join(', ');
+        await txn.update(
+          'trip_events',
+          {'sync_status': SyncOutboxStatus.uploading.dbValue},
+          where: 'event_id IN ($ePlace)',
+          whereArgs: eventIds,
+        );
+      }
+    });
+  }
+
+  @override
+  Future<void> applyOutboxSyncResult({
+    required List<String> syncedOutboxIds,
+    required Map<String, String> failedOutboxErrors,
+    DateTime? nowUtc,
+  }) async {
+    if (syncedOutboxIds.isEmpty && failedOutboxErrors.isEmpty) return;
+
+    final db = await _database.database;
+    final effectiveNow = (nowUtc ?? DateTime.now().toUtc()).toUtc();
+    final nowIso = effectiveNow.toIso8601String();
+
+    await db.transaction((txn) async {
+      final touchedEntities = <({String type, String entityId})>{};
+
+      if (syncedOutboxIds.isNotEmpty) {
+        final placeholders = List.filled(syncedOutboxIds.length, '?').join(', ');
+        final rows = await txn.query(
+          'sync_outbox',
+          columns: ['outbox_id', 'entity_type', 'entity_id'],
+          where: 'outbox_id IN ($placeholders)',
+          whereArgs: syncedOutboxIds,
+        );
+        for (final row in rows) {
+          final type = row['entity_type'] as String?;
+          final entityId = row['entity_id'] as String?;
+          if (type != null && entityId != null) {
+            touchedEntities.add((type: type, entityId: entityId));
+          }
+        }
+
+        await txn.update(
+          'sync_outbox',
+          {
+            'status': SyncOutboxStatus.synced.dbValue,
+            'next_retry_at_utc': null,
+            'last_error': null,
+            'updated_at_utc': nowIso,
+          },
+          where: 'outbox_id IN ($placeholders)',
+          whereArgs: syncedOutboxIds,
+        );
+      }
+
+      for (final entry in failedOutboxErrors.entries) {
+        final outboxId = entry.key;
+        final cleanError = entry.value.length > 240
+            ? entry.value.substring(0, 240)
+            : entry.value;
+
+        final existingRows = await txn.query(
+          'sync_outbox',
+          columns: ['entity_type', 'entity_id', 'retry_count'],
+          where: 'outbox_id = ?',
+          whereArgs: [outboxId],
+          limit: 1,
+        );
+        if (existingRows.isEmpty) continue;
+
+        final row = existingRows.first;
+        final type = row['entity_type'] as String?;
+        final entityId = row['entity_id'] as String?;
+        final nextRetryCount = ((row['retry_count'] as num?)?.toInt() ?? 0) + 1;
+        final backoff = computeOutboxBackoff(nextRetryCount);
+        final nextRetryIso = effectiveNow.add(backoff).toIso8601String();
+
+        await txn.update(
+          'sync_outbox',
+          {
+            'status': SyncOutboxStatus.retryRequired.dbValue,
+            'retry_count': nextRetryCount,
+            'next_retry_at_utc': nextRetryIso,
+            'last_error': cleanError,
+            'updated_at_utc': nowIso,
+          },
+          where: 'outbox_id = ?',
+          whereArgs: [outboxId],
+        );
+
+        if (type != null && entityId != null) {
+          touchedEntities.add((type: type, entityId: entityId));
+        }
+      }
+
+      for (final touched in touchedEntities) {
+        if (touched.type != OutboxEntityType.trackPoint.dbValue &&
+            touched.type != OutboxEntityType.tripEvent.dbValue) {
+          continue;
+        }
+
+        final related = await txn.query(
+          'sync_outbox',
+          columns: ['status', 'retry_count'],
+          where: 'entity_type = ? AND entity_id = ?',
+          whereArgs: [touched.type, touched.entityId],
+        );
+
+        var derivedStatus = SyncOutboxStatus.synced;
+        var maxRetries = 0;
+        for (final r in related) {
+          final st = SyncOutboxStatus.fromDbValue(
+            (r['status'] as String?) ?? 'pending',
+          );
+          final retries = (r['retry_count'] as num?)?.toInt() ?? 0;
+          if (retries > maxRetries) maxRetries = retries;
+          if (st == SyncOutboxStatus.retryRequired) {
+            derivedStatus = SyncOutboxStatus.retryRequired;
+          } else if (derivedStatus != SyncOutboxStatus.retryRequired &&
+              (st == SyncOutboxStatus.pending ||
+                  st == SyncOutboxStatus.uploading)) {
+            derivedStatus = st;
+          }
+        }
+
+        if (touched.type == OutboxEntityType.trackPoint.dbValue) {
+          await txn.update(
+            'track_points',
+            {
+              'sync_status': derivedStatus.dbValue,
+              'retry_count': maxRetries,
+            },
+            where: 'point_id = ?',
+            whereArgs: [touched.entityId],
+          );
+        } else if (touched.type == OutboxEntityType.tripEvent.dbValue) {
+          await txn.update(
+            'trip_events',
+            {'sync_status': derivedStatus.dbValue},
+            where: 'event_id = ?',
+            whereArgs: [touched.entityId],
+          );
+        }
+      }
+    });
+  }
+
+  static Duration computeOutboxBackoff(int retryCount) {
+    if (retryCount <= 1) return _baseRetryDelay;
+    final shift = (retryCount - 1).clamp(0, 6);
+    final rawSeconds = _baseRetryDelay.inSeconds * (1 << shift);
+    final clamped = rawSeconds.clamp(
+      _baseRetryDelay.inSeconds,
+      _maxRetryDelay.inSeconds,
+    );
+    return Duration(seconds: clamped);
+  }
+
+  Future<void> _upsertOrEnqueueOutboxRecord(
+    Transaction txn, {
+    required OutboxEntityType entityType,
+    required String entityId,
+    required String tripId,
+    required Map<String, dynamic> payload,
+    required DateTime timestampUtc,
+  }) async {
+    final existing = await txn.query(
+      'sync_outbox',
+      columns: ['outbox_id'],
+      where:
+          "entity_type = ? AND entity_id = ? AND status IN ('pending', 'retry_required')",
+      whereArgs: [entityType.dbValue, entityId],
+      orderBy: 'created_at_utc DESC',
+      limit: 1,
+    );
+
+    if (existing.isNotEmpty) {
+      await txn.update(
+        'sync_outbox',
+        {
+          'payload_json': jsonEncode(payload),
+          'updated_at_utc': timestampUtc.toUtc().toIso8601String(),
+        },
+        where: 'outbox_id = ?',
+        whereArgs: [existing.first['outbox_id']],
+      );
+      return;
+    }
+
+    await _insertOutboxRecord(
+      txn,
+      entityType: entityType,
+      entityId: entityId,
+      tripId: tripId,
+      payload: payload,
+      timestampUtc: timestampUtc,
+    );
   }
 }

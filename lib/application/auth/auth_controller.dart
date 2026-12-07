@@ -43,7 +43,7 @@ class AuthStateData {
     return AuthStateData(
       status: status ?? this.status,
       phoneNumber: phoneNumber ?? this.phoneNumber,
-      errorMessage: errorMessage, 
+      errorMessage: errorMessage,
       profile: profile ?? this.profile,
       isProfileLoading: isProfileLoading ?? this.isProfileLoading,
       profileError: profileError,
@@ -51,7 +51,8 @@ class AuthStateData {
   }
 }
 
-final authControllerProvider = StateNotifierProvider<AuthController, AuthStateData>((ref) {
+final authControllerProvider =
+    StateNotifierProvider<AuthController, AuthStateData>((ref) {
   return AuthController(
     repository: ref.watch(authRepositoryProvider),
     storage: ref.watch(tokenStorageProvider),
@@ -62,69 +63,101 @@ class AuthController extends StateNotifier<AuthStateData> {
   final AuthRepository repository;
   final TokenStorage storage;
 
-  AuthController({required this.repository, required this.storage}) : super(AuthStateData());
+  bool _isVerifyingOtp = false;
+  bool _isProfileUpdating = false;
+  int _sessionEpoch = 0;
+
+  AuthController({required this.repository, required this.storage})
+      : super(AuthStateData());
 
   Future<void> checkSession() async {
+    final epoch = _sessionEpoch;
     state = state.copyWith(status: AuthState.checkingSession);
-    
-    final refresh = await storage.getRefreshToken();
-    if (refresh == null) {
+
+    String? refresh;
+    try {
+      refresh = await storage.getRefreshToken();
+    } catch (_) {
+      refresh = null;
+    }
+
+    if (epoch != _sessionEpoch) return;
+
+    if (refresh == null || refresh.trim().isEmpty) {
       state = state.copyWith(status: AuthState.unauthenticated);
       return;
     }
 
-    // Try to load cached profile first for fast offline startup
+    // Only expire locally when an explicit JWT exp confirms 30-day session ended.
+    if (TokenStorage.isJwtExpired(refresh)) {
+      await storage.clearTokens();
+      if (epoch != _sessionEpoch) return;
+      state = state.copyWith(status: AuthState.unauthenticated);
+      return;
+    }
+
     final cachedProfile = await storage.getCachedProfile();
+    if (epoch != _sessionEpoch) return;
+
     if (cachedProfile != null) {
-      if (cachedProfile.profileCompleted) {
-        state = state.copyWith(status: AuthState.authenticated, profile: cachedProfile);
-      } else {
-        state = state.copyWith(status: AuthState.profileRequired, profile: cachedProfile);
-      }
+      state = state.copyWith(
+        status: cachedProfile.profileCompleted
+            ? AuthState.authenticated
+            : AuthState.profileRequired,
+        profile: cachedProfile,
+      );
     }
 
     try {
       final profile = await repository.getProfile();
+      if (epoch != _sessionEpoch) return;
       await storage.saveCachedProfile(profile);
-      if (profile.profileCompleted) {
-        state = state.copyWith(status: AuthState.authenticated, profile: profile);
-      } else {
-        state = state.copyWith(status: AuthState.profileRequired, profile: profile);
-      }
-    } catch (e) {
-      // If we caught an Exception from apiClient that was NOT 401/403, we should preserve session.
-      // If it's a 401/403, our API client might throw, or we handle it based on if tokens are cleared.
-      // Wait, api_client's _refreshToken now clears tokens if 401/403.
-      // Let's check if the refresh token is still there. If it's gone, it means we logged out.
+      if (epoch != _sessionEpoch) return;
+      state = state.copyWith(
+        status: profile.profileCompleted
+            ? AuthState.authenticated
+            : AuthState.profileRequired,
+        profile: profile,
+      );
+    } catch (_) {
+      if (epoch != _sessionEpoch) return;
+      // Preserve offline/30-day session unless ApiClient cleared tokens on confirmed 401.
       final currentRefresh = await storage.getRefreshToken();
-      if (currentRefresh == null) {
+      if (epoch != _sessionEpoch) return;
+      if (currentRefresh == null || currentRefresh.trim().isEmpty) {
         state = state.copyWith(status: AuthState.unauthenticated);
-      } else {
-        // Network error, we can trust the local session (Offline Mode)
-        // If we don't have a cached profile, we might have to stay in checkingSession or fallback.
-        if (cachedProfile == null) {
-          state = state.copyWith(status: AuthState.authenticated); 
-        }
+      } else if (cachedProfile == null) {
+        state = state.copyWith(status: AuthState.authenticated);
       }
     }
   }
 
   Future<void> requestOtp(String phoneNumber) async {
-    state = state.copyWith(status: AuthState.requestingOtp, phoneNumber: phoneNumber, errorMessage: null);
+    state = state.copyWith(
+      status: AuthState.requestingOtp,
+      phoneNumber: phoneNumber,
+      errorMessage: null,
+    );
     try {
       await repository.requestOtp(phoneNumber);
-      state = state.copyWith(status: AuthState.otpRequested, phoneNumber: phoneNumber);
+      state = state.copyWith(
+        status: AuthState.otpRequested,
+        phoneNumber: phoneNumber,
+      );
     } catch (e) {
-      // Simple error parsing
-      String msg = "Unable to connect. Check your internet connection and try again.";
-      if (e.toString().contains("429")) {
-        msg = "Too many requests. Please try again shortly.";
-      } else if (e.toString().contains("422")) {
-        msg = "Please enter a valid phone number.";
-      } else if (e.toString().contains("503")) {
-        msg = "OTP service is temporarily unavailable.";
+      String msg =
+          'Unable to connect. Check your internet connection and try again.';
+      if (e.toString().contains('429')) {
+        msg = 'Too many requests. Please try again shortly.';
+      } else if (e.toString().contains('422')) {
+        msg = 'Please enter a valid phone number.';
+      } else if (e.toString().contains('503')) {
+        msg = 'OTP service is temporarily unavailable.';
       }
-      state = state.copyWith(status: AuthState.unauthenticated, errorMessage: msg);
+      state = state.copyWith(
+        status: AuthState.unauthenticated,
+        errorMessage: msg,
+      );
     }
   }
 
@@ -132,39 +165,61 @@ class AuthController extends StateNotifier<AuthStateData> {
     final phone = state.phoneNumber;
     if (phone == null) return;
 
+    if (_isVerifyingOtp ||
+        state.status == AuthState.verifyingOtp ||
+        state.status == AuthState.authenticated ||
+        state.status == AuthState.profileRequired) {
+      return;
+    }
+
+    final epoch = _sessionEpoch;
+    _isVerifyingOtp = true;
     state = state.copyWith(status: AuthState.verifyingOtp, errorMessage: null);
+
     try {
       final response = await repository.verifyOtp(phone, otp);
+      if (epoch != _sessionEpoch) return;
+
       await storage.saveTokens(
-        accessToken: response.accessToken, 
-        refreshToken: response.refreshToken
+        accessToken: response.accessToken,
+        refreshToken: response.refreshToken,
       );
+      if (epoch != _sessionEpoch) return;
 
       if (response.nextStep == 'complete_profile') {
         state = state.copyWith(status: AuthState.profileRequired);
       } else {
         state = state.copyWith(status: AuthState.authenticated);
-        loadProfile(); // fetch in background
+        loadProfile();
       }
     } catch (e) {
-      String msg = "Invalid or expired OTP.";
-      final errorStr = e.toString();
-      
-      if (errorStr.contains("403")) {
-        msg = "Account is currently unavailable.";
-      } else if (errorStr.contains("500") || 
-                 errorStr.contains("TimeoutException") || 
-                 errorStr.contains("SocketException") ||
-                 errorStr.contains("503") ||
-                 errorStr.contains("504")) {
-        msg = "Unable to verify OTP right now. Please try again.";
+      if (epoch != _sessionEpoch) return;
+      if (state.status == AuthState.authenticated ||
+          state.status == AuthState.profileRequired) {
+        return;
       }
-      
-      state = state.copyWith(status: AuthState.otpRequested, errorMessage: msg);
+
+      String msg = 'Invalid or expired OTP.';
+      final errorStr = e.toString();
+
+      if (errorStr.contains('403')) {
+        msg = 'Account is currently unavailable.';
+      } else if (errorStr.contains('500') ||
+          errorStr.contains('TimeoutException') ||
+          errorStr.contains('SocketException') ||
+          errorStr.contains('503') ||
+          errorStr.contains('504')) {
+        msg = 'Unable to verify OTP right now. Please try again.';
+      }
+
+      state = state.copyWith(
+        status: AuthState.otpRequested,
+        errorMessage: msg,
+      );
+    } finally {
+      _isVerifyingOtp = false;
     }
   }
-
-  bool _isProfileUpdating = false;
 
   Future<void> submitProfile(Map<String, dynamic> payload) async {
     if (_isProfileUpdating) return;
@@ -173,37 +228,51 @@ class AuthController extends StateNotifier<AuthStateData> {
       final res = await repository.updateProfile(payload);
       if (res['profile_completed'] == true) {
         state = state.copyWith(status: AuthState.authenticated);
-        loadProfile(); // refresh profile state
+        loadProfile();
       } else {
-        state = state.copyWith(status: AuthState.profileRequired, errorMessage: "Please fill all required fields");
+        state = state.copyWith(
+          status: AuthState.profileRequired,
+          errorMessage: 'Please fill all required fields',
+        );
       }
     } catch (e) {
-      String msg = "Failed to update profile";
-      if (e.toString().contains("409")) msg = "Username or CNIC already in use.";
-      state = state.copyWith(status: AuthState.profileRequired, errorMessage: msg);
+      String msg = 'Failed to update profile';
+      if (e.toString().contains('409')) {
+        msg = 'Username or CNIC already in use.';
+      }
+      state = state.copyWith(
+        status: AuthState.profileRequired,
+        errorMessage: msg,
+      );
     } finally {
       _isProfileUpdating = false;
     }
   }
 
   Future<void> loadProfile() async {
+    final epoch = _sessionEpoch;
     state = state.copyWith(isProfileLoading: true, profileError: null);
     try {
       final profile = await repository.getProfile();
+      if (epoch != _sessionEpoch) return;
       await storage.saveCachedProfile(profile);
+      if (epoch != _sessionEpoch) return;
       state = state.copyWith(
         isProfileLoading: false,
         profile: profile,
-        status: profile.profileCompleted ? AuthState.authenticated : AuthState.profileRequired,
+        status: profile.profileCompleted
+            ? AuthState.authenticated
+            : AuthState.profileRequired,
       );
-    } catch (e) {
+    } catch (_) {
+      if (epoch != _sessionEpoch) return;
       state = state.copyWith(
         isProfileLoading: false,
-        profileError: "Unable to load your profile.",
+        profileError: 'Unable to load your profile.',
       );
-      // Re-check if tokens were cleared due to 401
       final currentRefresh = await storage.getRefreshToken();
-      if (currentRefresh == null) {
+      if (epoch != _sessionEpoch) return;
+      if (currentRefresh == null || currentRefresh.trim().isEmpty) {
         state = state.copyWith(status: AuthState.unauthenticated);
       }
     }
@@ -211,11 +280,15 @@ class AuthController extends StateNotifier<AuthStateData> {
 
   Future<void> logout() async {
     if (kDebugMode) debugPrint('AUTH: explicit logout from Settings/Drawer');
+    _sessionEpoch++;
+    _isVerifyingOtp = false;
     await repository.logout();
     state = AuthStateData(status: AuthState.unauthenticated);
   }
 
   void cancelOtpProcess() {
+    _sessionEpoch++;
+    _isVerifyingOtp = false;
     state = AuthStateData(status: AuthState.unauthenticated);
   }
 }

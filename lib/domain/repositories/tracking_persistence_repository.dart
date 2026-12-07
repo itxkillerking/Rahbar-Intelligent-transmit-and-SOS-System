@@ -1,4 +1,5 @@
 import '../models/location_fix.dart';
+import '../models/place_label.dart';
 import '../models/tracking_persistence_models.dart';
 
 abstract class TrackingPersistenceRepository {
@@ -76,5 +77,33 @@ abstract class TrackingPersistenceRepository {
     LocationFix? fix,
     String? oldValue,
     String? newValue,
+  });
+
+  // Batch 7: Persistent reverse-geocoded place labels (permanent/approved only)
+  Future<List<TripEventRecord>> getUnresolvedKeyEvents({int limit = 10});
+
+  Future<TripEventRecord?> updateEventPlaceLabel({
+    required String eventId,
+    required ResolvedPlaceLabel resolvedLabel,
+  });
+
+  // Batch 8: Transactional outbox sync lifecycle
+  Future<int> resetStaleUploadingOutbox();
+
+  Future<List<SyncOutboxRecord>> getDueOutboxItems({
+    DateTime? nowUtc,
+    bool includeDeferredRetries = false,
+    int limit = 250,
+  });
+
+  Future<void> markOutboxItemsUploading(
+    List<String> outboxIds, {
+    DateTime? nowUtc,
+  });
+
+  Future<void> applyOutboxSyncResult({
+    required List<String> syncedOutboxIds,
+    required Map<String, String> failedOutboxErrors,
+    DateTime? nowUtc,
   });
 }

@@ -138,7 +138,7 @@ async def test_refresh_token_db_failure_rolls_back(mock_db, auth_service):
     mock_db.commit = AsyncMock(side_effect=Exception("DB Error"))
 
     result = await auth_service.refresh_token(old_refresh_token)
-    assert result == {"error": "invalid_session"}
+    assert result == {"error": "service_unavailable"}
     assert mock_db.rollback.call_count == 1
 
 @pytest.mark.asyncio

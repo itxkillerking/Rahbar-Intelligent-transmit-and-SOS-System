@@ -10,9 +10,13 @@ import 'package:rahbar/application/telemetry_controller.dart';
 import 'package:rahbar/data/local/rahbar_tracking_database.dart';
 import 'package:rahbar/data/repositories/sqlite_tracking_repository.dart';
 import 'package:rahbar/domain/models/location_fix.dart';
+import 'package:rahbar/domain/models/place_label.dart';
+import 'package:rahbar/domain/models/sync_models.dart';
 import 'package:rahbar/domain/models/tracking_persistence_models.dart';
 import 'package:rahbar/domain/services/connectivity_service.dart';
 import 'package:rahbar/domain/services/location_service.dart';
+import 'package:rahbar/domain/services/reverse_geocoding_service.dart';
+import 'package:rahbar/domain/services/trip_sync_gateway.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class FakeLocationService implements LocationService {
@@ -153,6 +157,96 @@ class FakeConnectivityService implements ConnectivityService {
   }
 }
 
+class FakeReverseGeocodingService implements ReverseGeocodingService {
+  @override
+  bool isPermanentStorageEnabled = false;
+
+  int lookupCount = 0;
+  ResolvedPlaceLabel nextLabel = ResolvedPlaceLabel(
+    displayLabel: 'Near Liberty Market, Lahore',
+    city: 'Lahore',
+    source: PlaceLabelSource.temporaryDisplay,
+    resolvedAtUtc: DateTime.utc(2026, 12, 8, 10, 0, 0),
+  );
+
+  @override
+  ResolvedPlaceLabel? getCachedLabel({
+    required double latitude,
+    required double longitude,
+    bool preferUrdu = false,
+  }) =>
+      null;
+
+  @override
+  Future<ResolvedPlaceLabel> reverseGeocode({
+    required double latitude,
+    required double longitude,
+    bool preferUrdu = false,
+  }) async {
+    lookupCount++;
+    return nextLabel;
+  }
+
+  @override
+  void clearCache() {}
+}
+
+class FakeTelemetryTripSyncGateway implements TripSyncGateway {
+  bool authenticated = false;
+  String? currentUserId = 'owner-uuid-123';
+  int upsertCalls = 0;
+  int pointBatchCalls = 0;
+  int eventBatchCalls = 0;
+
+  @override
+  Future<bool> hasActiveSession() async => authenticated;
+
+  @override
+  Future<String?> getCurrentAuthenticatedUserId() async => currentUserId;
+
+  @override
+  Future<TripSyncAckResponse> upsertTrip(Map<String, dynamic> tripPayload) async {
+    upsertCalls++;
+    final id = tripPayload['trip_id'].toString();
+    return TripSyncAckResponse(tripId: id, acceptedIds: [id]);
+  }
+
+  @override
+  Future<TripSyncAckResponse> uploadTrackPointsBatch(
+    String tripId,
+    List<Map<String, dynamic>> points,
+  ) async {
+    pointBatchCalls++;
+    return TripSyncAckResponse(
+      tripId: tripId,
+      acceptedIds: points.map((p) => p['point_id'].toString()).toList(),
+    );
+  }
+
+  @override
+  Future<TripSyncAckResponse> uploadTripEventsBatch(
+    String tripId,
+    List<Map<String, dynamic>> events,
+  ) async {
+    eventBatchCalls++;
+    return TripSyncAckResponse(
+      tripId: tripId,
+      acceptedIds: events.map((e) => e['event_id'].toString()).toList(),
+    );
+  }
+
+  @override
+  Future<TripSyncAckResponse> uploadTripRoutesBatch(
+    String tripId,
+    List<Map<String, dynamic>> routes,
+  ) async {
+    return TripSyncAckResponse(
+      tripId: tripId,
+      acceptedIds: routes.map((r) => r['route_id'].toString()).toList(),
+    );
+  }
+}
+
 Future<void> _pumpMicrotasks([TelemetryController? controller]) async {
   await Future<void>.delayed(const Duration(milliseconds: 25));
   if (controller != null) {
@@ -167,6 +261,8 @@ void main() {
 
   late FakeLocationService fakeLocationService;
   late FakeConnectivityService fakeConnectivityService;
+  late FakeReverseGeocodingService fakeReverseGeocoding;
+  late FakeTelemetryTripSyncGateway fakeTripSyncGateway;
   late Directory tempDir;
   late String dbPath;
   late ProviderContainer container;
@@ -179,6 +275,8 @@ void main() {
       overrides: [
         locationServiceProvider.overrideWithValue(fakeLocationService),
         connectivityServiceProvider.overrideWithValue(fakeConnectivityService),
+        reverseGeocodingServiceProvider.overrideWithValue(fakeReverseGeocoding),
+        tripSyncGatewayProvider.overrideWithValue(fakeTripSyncGateway),
         trackingDatabaseProvider.overrideWith((ref) {
           final db = RahbarTrackingDatabase(
             databaseFactoryOverride: databaseFactoryFfi,
@@ -200,6 +298,8 @@ void main() {
   setUp(() async {
     fakeLocationService = FakeLocationService();
     fakeConnectivityService = FakeConnectivityService();
+    fakeReverseGeocoding = FakeReverseGeocodingService();
+    fakeTripSyncGateway = FakeTelemetryTripSyncGateway();
     tempDir =
         await Directory.systemTemp.createTemp('rahbar_telemetry_ctrl_test_');
     dbPath = p.join(tempDir.path, 'telemetry_ctrl.db');
@@ -605,7 +705,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 50));
     fakeConnectivityService.emit([ConnectivityResult.wifi]);
     await Future<void>.delayed(const Duration(milliseconds: 1100));
-    await controller.simulateSync();
+    await controller.syncNow();
 
     expect(await controller.resumeTracking(), isTrue);
     fakeLocationService.emitFix(
@@ -737,6 +837,162 @@ void main() {
     try {
       final points = await verifyRepo.getTrackPointsForTrip(tripId);
       expect(points, isEmpty);
+    } finally {
+      await verifyDb.close();
+    }
+  });
+
+  test('Bug Fix 2: computes safe Haversine fallback speed only on valid accurate fixes without hardware speed', () async {
+    final controller = container.read(telemetryControllerProvider.notifier);
+    await _pumpMicrotasks(controller);
+    expect(await controller.startTracking(), isTrue);
+
+    final t0 = DateTime.utc(2026, 12, 8, 10, 0, 0);
+    // First fix -> no speed yet
+    fakeLocationService.emitFix(
+      LocationFix(
+        latitude: 31.5204,
+        longitude: 74.3587,
+        accuracyMeters: 8.0,
+        speedMetersPerSec: null,
+        timestamp: t0,
+        provider: 'fused',
+      ),
+    );
+    await _pumpMicrotasks(controller);
+    expect(container.read(telemetryControllerProvider).latestFix?.speedMetersPerSec, isNull);
+
+    // 10s later, ~111m north -> ~11.1 m/s computed!
+    fakeLocationService.emitFix(
+      LocationFix(
+        latitude: 31.5214,
+        longitude: 74.3587,
+        accuracyMeters: 7.0,
+        speedMetersPerSec: null,
+        timestamp: t0.add(const Duration(seconds: 10)),
+        provider: 'fused',
+      ),
+    );
+    await _pumpMicrotasks(controller);
+    expect(
+      container.read(telemetryControllerProvider).latestFix?.speedMetersPerSec,
+      closeTo(11.12, 0.25),
+    );
+
+    // Hardware Doppler speed 0.0 must be preserved (never overwritten)
+    fakeLocationService.emitFix(
+      LocationFix(
+        latitude: 31.5224,
+        longitude: 74.3587,
+        accuracyMeters: 7.0,
+        speedMetersPerSec: 0.0,
+        timestamp: t0.add(const Duration(seconds: 15)),
+        provider: 'gps',
+      ),
+    );
+    await _pumpMicrotasks(controller);
+    expect(
+      container.read(telemetryControllerProvider).latestFix?.speedMetersPerSec,
+      0.0,
+    );
+
+    // Weak GPS (> 35m) must NOT compute speed
+    fakeLocationService.emitFix(
+      LocationFix(
+        latitude: 31.5234,
+        longitude: 74.3587,
+        accuracyMeters: 52.0,
+        speedMetersPerSec: null,
+        timestamp: t0.add(const Duration(seconds: 20)),
+        provider: 'network',
+      ),
+    );
+    await _pumpMicrotasks(controller);
+    expect(
+      container.read(telemetryControllerProvider).latestFix?.speedMetersPerSec,
+      isNull,
+    );
+
+    // Unrealistic spike (> 55 m/s) is ignored
+    fakeLocationService.emitFix(
+      LocationFix(
+        latitude: 31.5400,
+        longitude: 74.3587,
+        accuracyMeters: 8.0,
+        speedMetersPerSec: null,
+        timestamp: t0.add(const Duration(seconds: 22)),
+        provider: 'fused',
+      ),
+    );
+    await _pumpMicrotasks(controller);
+    expect(
+      container.read(telemetryControllerProvider).latestFix?.speedMetersPerSec,
+      isNull,
+    );
+  });
+
+  test('Batch 7 & 8: temporary Mapbox stays in RAM, offline GeoNames/permanent persist, and manual Sync Now drains outbox on ACK', () async {
+    final controller = container.read(telemetryControllerProvider.notifier);
+    await _pumpMicrotasks(controller);
+
+    fakeLocationService.singleFixResult = LocationFix(
+      latitude: 31.5204,
+      longitude: 74.3587,
+      accuracyMeters: 8.0,
+      timestamp: DateTime.utc(2026, 12, 8, 11, 0, 0),
+    );
+    await controller.updateLocation();
+    await _pumpMicrotasks(controller);
+
+    expect(
+      container.read(telemetryControllerProvider).currentPlaceLabel?.displayLabel,
+      'Near Liberty Market, Lahore',
+    );
+
+    expect(await controller.startTracking(), isTrue);
+    final tripId = container.read(telemetryControllerProvider).activeTripId!;
+    await _pumpMicrotasks(controller);
+
+    // Temporary display result stays only in ephemeral RAM, NOT SQLite
+    final midDetails =
+        container.read(telemetryControllerProvider).tripHistory.firstWhere(
+              (t) => t.trip.tripId == tripId,
+            );
+    final midStartEvent = midDetails.events.first;
+    expect(midStartEvent.placeLabel, isNull);
+    expect(midStartEvent.labelSource, 'unresolved');
+    expect(
+      container
+          .read(telemetryControllerProvider)
+          .ephemeralEventLabels[midStartEvent.eventId]
+          ?.displayLabel,
+      'Near Liberty Market, Lahore',
+    );
+
+    // Stop trip while offline/unauthenticated -> keeps outbox pending, then authenticated syncNow drains to 0
+    await controller.stopTracking();
+    await _pumpMicrotasks(controller);
+    expect(container.read(telemetryControllerProvider).pendingOutboxCount, greaterThan(0));
+
+    fakeTripSyncGateway.authenticated = true;
+    final syncSummary = await controller.syncNow();
+    expect(syncSummary.status, SyncRunStatus.synced);
+    expect(syncSummary.pendingRemaining, 0);
+    expect(container.read(telemetryControllerProvider).pendingOutboxCount, 0);
+    expect(fakeTripSyncGateway.upsertCalls, greaterThanOrEqualTo(1));
+    expect(fakeTripSyncGateway.eventBatchCalls, greaterThanOrEqualTo(1));
+
+    final verifyDb = RahbarTrackingDatabase(
+      databaseFactoryOverride: databaseFactoryFfi,
+      databasePathOverride: dbPath,
+    );
+    final verifyRepo = SqliteTrackingRepository(database: verifyDb);
+    try {
+      final details = await verifyRepo.getTripDetails(tripId);
+      final startEvent = details!.events.first;
+      expect(startEvent.placeLabel, isNull);
+      expect(startEvent.labelSource, 'unresolved');
+      expect(startEvent.syncStatus, SyncOutboxStatus.synced);
     } finally {
       await verifyDb.close();
     }

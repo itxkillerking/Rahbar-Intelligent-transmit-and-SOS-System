@@ -4,7 +4,7 @@ import 'package:sqflite/sqflite.dart';
 /// Instance-scoped SQLite database manager for RAHBAR trip history and outbox.
 class RahbarTrackingDatabase {
   static const String databaseFileName = 'rahbar_tracking_v1.db';
-  static const int databaseVersion = 1;
+  static const int databaseVersion = 2;
 
   final DatabaseFactory? _databaseFactoryOverride;
   final String? _databasePathOverride;
@@ -48,6 +48,7 @@ class RahbarTrackingDatabase {
         version: databaseVersion,
         onConfigure: _onConfigure,
         onCreate: _onCreate,
+        onUpgrade: _onUpgrade,
       ),
     );
   }
@@ -140,6 +141,7 @@ class RahbarTrackingDatabase {
         longitude REAL,
         place_label TEXT,
         label_source TEXT NOT NULL DEFAULT 'unresolved',
+        resolved_at_utc TEXT,
         old_value TEXT,
         new_value TEXT,
         route_version_before INTEGER,
@@ -189,6 +191,14 @@ class RahbarTrackingDatabase {
     await db.execute(
       'CREATE INDEX idx_sync_outbox_trip_status ON sync_outbox(trip_id, status)',
     );
+  }
+
+  Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await db.execute(
+        'ALTER TABLE trip_events ADD COLUMN resolved_at_utc TEXT',
+      );
+    }
   }
 
   Future<void> close() async {

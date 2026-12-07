@@ -161,6 +161,22 @@ class AppStrings {
     'trip_status_needs_attention': 'Needs Attention',
     'trip_status_cancelled': 'Cancelled',
     'trip_status_planned': 'Planned',
+    // Batch 7 Reverse Geocoding & GeoNames Offline Dataset
+    'place_name_unavailable': 'Place name unavailable',
+    'temporary_label_badge': 'Temporary lookup (display only)',
+    'saved_label_badge': 'Saved place label',
+    'offline_dataset_label_badge': 'Offline Pakistan gazetteer',
+    'unresolved_label_badge': 'Coordinates only (unresolved)',
+    'offline_area_context_prefix': 'Downloaded map zone',
+    // Batch 8 Offline-First Sync Worker
+    'sync_now': 'Sync Now',
+    'syncing_now': 'Syncing...',
+    'syncing_status_short': 'Syncing...',
+    'tracking_active_online_syncing': 'Tracking active - syncing.',
+    'all_records_synced': 'All available records are synced.',
+    'sync_retry_scheduled': 'Retry scheduled — waiting for connection or server.',
+    'sync_waiting_signin': 'Sign in required to upload saved trips.',
+    'sync_offline_deferred': 'Offline — saved on this phone until internet returns.',
   };
 
   static const Map<String, String> _ur = {
@@ -298,6 +314,22 @@ class AppStrings {
     'trip_status_needs_attention': 'توجہ درکار ہے',
     'trip_status_cancelled': 'منسوخ',
     'trip_status_planned': 'منصوبہ بند',
+    // Batch 7 Reverse Geocoding & GeoNames Offline Dataset
+    'place_name_unavailable': 'جگہ کا نام دستیاب نہیں',
+    'temporary_label_badge': 'عارضی شناخت (صرف ڈسپلے کے لیے)',
+    'saved_label_badge': 'محفوظ شدہ جگہ کا نام',
+    'offline_dataset_label_badge': 'آف لائن پاکستان گزیٹیئر',
+    'unresolved_label_badge': 'صرف نقاط (نام دستیاب نہیں)',
+    'offline_area_context_prefix': 'ڈاؤن لوڈ شدہ نقشہ زون',
+    // Batch 8 Offline-First Sync Worker
+    'sync_now': 'ابھی سنک کریں',
+    'syncing_now': 'سنک ہو رہا ہے...',
+    'syncing_status_short': 'سنک جاری ہے...',
+    'tracking_active_online_syncing': 'ٹریکنگ فعال ہے - سنک ہو رہا ہے۔',
+    'all_records_synced': 'تمام دستیاب ریکارڈز سنک ہو چکے ہیں۔',
+    'sync_retry_scheduled': 'دوبارہ کوشش طے ہے — سرور یا انٹرنیٹ کا انتظار ہے۔',
+    'sync_waiting_signin': 'محفوظ شدہ سفر اپ لوڈ کرنے کے لیے سائن ان کریں۔',
+    'sync_offline_deferred': 'آف لائن — انٹرنیٹ آنے تک اس فون پر محفوظ ہے۔',
   };
 
   static String get(bool isUrdu, String key) {

@@ -97,6 +97,22 @@ class LocationFix {
   double? get speedKmh =>
       speedMetersPerSec == null ? null : speedMetersPerSec! * 3.6;
 
+  LocationFix copyWith({
+    double? speedMetersPerSec,
+  }) {
+    return LocationFix(
+      latitude: latitude,
+      longitude: longitude,
+      accuracyMeters: accuracyMeters,
+      altitudeMeters: altitudeMeters,
+      speedMetersPerSec: speedMetersPerSec ?? this.speedMetersPerSec,
+      headingDegrees: headingDegrees,
+      timestamp: timestamp,
+      provider: provider,
+      isMock: isMock,
+    );
+  }
+
   String get formattedCoordinates {
     final latDir = latitude >= 0 ? 'N' : 'S';
     final lngDir = longitude >= 0 ? 'E' : 'W';

@@ -1,10 +1,19 @@
 import 'dart:convert';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:rahbar/domain/models/auth/auth_models.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 final tokenStorageProvider = Provider<TokenStorage>((ref) {
-  return TokenStorage(const FlutterSecureStorage());
+  return TokenStorage(
+    const FlutterSecureStorage(
+      aOptions: AndroidOptions(
+        resetOnError: false,
+        migrateOnAlgorithmChange: true,
+        migrateWithBackup: true,
+      ),
+    ),
+  );
 });
 
 class TokenStorage {
@@ -16,47 +25,109 @@ class TokenStorage {
   static const _refreshKey = 'refresh_token';
   static const _profileKey = 'cached_profile';
 
-  Future<void> saveTokens({required String accessToken, required String refreshToken}) async {
-    await _storage.write(key: _accessKey, value: accessToken);
-    await _storage.write(key: _refreshKey, value: refreshToken);
+  static Map<String, dynamic>? decodeJwtPayload(String? token) {
+    if (token == null) return null;
+    final parts = token.split('.');
+    if (parts.length != 3 || parts[1].isEmpty) return null;
+    try {
+      final normalized = base64Url.normalize(parts[1]);
+      final decoded = utf8.decode(base64Url.decode(normalized));
+      final map = jsonDecode(decoded);
+      return map is Map<String, dynamic> ? map : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String? extractSubjectFromJwt(String? token) {
+    final payload = decodeJwtPayload(token);
+    final sub = payload?['sub']?.toString().trim();
+    return (sub != null && sub.isNotEmpty) ? sub : null;
+  }
+
+  static DateTime? extractExpiryUtcFromJwt(String? token) {
+    final payload = decodeJwtPayload(token);
+    final rawExp = payload?['exp'];
+    if (rawExp is num) {
+      return DateTime.fromMillisecondsSinceEpoch(
+        rawExp.toInt() * 1000,
+        isUtc: true,
+      );
+    }
+    return null;
+  }
+
+  static bool isJwtExpired(String? token, {DateTime? nowUtc}) {
+    final expiry = extractExpiryUtcFromJwt(token);
+    if (expiry == null) return false;
+    final current = (nowUtc ?? DateTime.now().toUtc()).toUtc();
+    return !current.isBefore(expiry);
+  }
+
+  Future<void> saveTokens({
+    required String accessToken,
+    required String refreshToken,
+  }) async {
+    try {
+      await _storage.write(key: _accessKey, value: accessToken);
+      await _storage.write(key: _refreshKey, value: refreshToken);
+    } on PlatformException {
+      // Self-heal if an OS backup/reinstall left an unreadable Keystore alias.
+      await _storage.deleteAll();
+      await _storage.write(key: _accessKey, value: accessToken);
+      await _storage.write(key: _refreshKey, value: refreshToken);
+    }
   }
 
   Future<String?> getAccessToken() async {
-    return await _storage.read(key: _accessKey);
+    try {
+      return await _storage.read(key: _accessKey);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<String?> getRefreshToken() async {
-    return await _storage.read(key: _refreshKey);
+    try {
+      return await _storage.read(key: _refreshKey);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> clearTokens() async {
-    await _storage.delete(key: _accessKey);
-    await _storage.delete(key: _refreshKey);
-    await _storage.delete(key: _profileKey);
+    try {
+      await _storage.delete(key: _accessKey);
+      await _storage.delete(key: _refreshKey);
+      await _storage.delete(key: _profileKey);
+    } catch (_) {
+      try {
+        await _storage.deleteAll();
+      } catch (_) {}
+    }
   }
 
   Future<void> saveCachedProfile(UserProfile profile) async {
     final Map<String, dynamic> data = profile.toJson();
-    // Do NOT cache raw CNIC or medical data in plaintext if possible. We can omit or mask.
-    // However, FlutterSecureStorage is encrypted on Android/iOS, so it is relatively safe
-    // but the user instruction was "Persist a minimal non-sensitive profile cache... Do NOT cache raw CNIC".
-    // We already receive a MASKED cnic from the backend in getProfile(), so it's already masked.
-    // Medical data: we can remove it before caching if we want to be extra safe.
     data.remove('medical_conditions');
     data.remove('disability');
-    
-    await _storage.write(key: _profileKey, value: jsonEncode(data));
+
+    try {
+      await _storage.write(key: _profileKey, value: jsonEncode(data));
+    } catch (_) {
+      // Non-fatal; session tokens remain intact.
+    }
   }
 
   Future<UserProfile?> getCachedProfile() async {
-    final str = await _storage.read(key: _profileKey);
-    if (str != null) {
-      try {
+    try {
+      final str = await _storage.read(key: _profileKey);
+      if (str != null) {
         final Map<String, dynamic> data = jsonDecode(str);
         return UserProfile.fromJson(data);
-      } catch (e) {
-        return null;
       }
+    } catch (_) {
+      return null;
     }
     return null;
   }

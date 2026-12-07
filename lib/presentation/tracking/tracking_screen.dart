@@ -15,12 +15,33 @@ import '../../core/theme/app_theme.dart';
 import '../../domain/models/emergency_status.dart';
 import '../../domain/models/location_fix.dart';
 import '../../domain/models/offline_map_package.dart';
+import '../../domain/models/place_label.dart';
+import '../../domain/models/sync_models.dart';
 import '../../domain/models/tracking_persistence_models.dart';
 import '../shared/components/premium_header.dart';
 import '../shared/widgets/status_chip.dart';
 import 'offline_maps_screen.dart';
 
 const String _mapboxAccessToken = String.fromEnvironment('ACCESS_TOKEN');
+
+/// Returns true for transient Cronet/network tile errors so 4G handoff hiccups
+/// do not paint distracting error banners over already-rendered map tiles.
+bool isTransientMapTileError(String message) {
+  final lower = message.toLowerCase();
+  return lower.contains('online connectivity is disabled') ||
+      lower.contains('failed to load tile') ||
+      lower.contains('croneturlrequest') ||
+      lower.contains('cronet') ||
+      lower.contains('net::err_') ||
+      lower.contains("couldn't connect to server") ||
+      lower.contains('unable to resolve host') ||
+      lower.contains('failed to connect') ||
+      lower.contains('connection reset') ||
+      lower.contains('network is unreachable') ||
+      lower.contains('timed out') ||
+      lower.contains('timeout') ||
+      lower.contains('socket');
+}
 
 class TrackingScreen extends ConsumerStatefulWidget {
   const TrackingScreen({super.key});
@@ -105,19 +126,7 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
   }
 
   void _handleMapLoadError(MapLoadingErrorEventData error) {
-    final lower = error.message.toLowerCase();
-    if (lower.contains('online connectivity is disabled')) {
-      return;
-    }
-    final isOffline =
-        ref.read(telemetryControllerProvider).networkStatus ==
-            NetworkStatus.offline;
-    if (isOffline &&
-        (lower.contains('unable to resolve host') ||
-            lower.contains('failed to connect') ||
-            lower.contains('network') ||
-            lower.contains('timeout') ||
-            lower.contains('socket'))) {
+    if (isTransientMapTileError(error.message)) {
       return;
     }
     if (!mounted) return;
@@ -277,8 +286,9 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
         networkColor = AppTheme.warningColor;
         break;
       case NetworkStatus.syncing:
-        networkValue = 'Online (Local)';
-        networkSubtitle = 'Prototype sync simulation';
+        networkValue = AppStrings.get(isUrdu, 'syncing_status_short');
+        networkSubtitle =
+            AppStrings.get(isUrdu, 'tracking_active_online_syncing');
         networkColor = AppTheme.pakistanGreen;
         break;
       case NetworkStatus.online:
@@ -300,9 +310,29 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
     final lastUpdateTime = latestFix != null
         ? _formatTime(telemetryState.lastUpdate)
         : AppStrings.get(isUrdu, 'unavailable');
-    final locationDisplay = latestFix != null
+    final coordsDisplay = latestFix != null
         ? telemetryState.currentLocation
         : AppStrings.get(isUrdu, 'waiting_for_gps');
+    final resolvedPlace = telemetryState.currentPlaceLabel;
+    final hasResolvedPlace = resolvedPlace != null && resolvedPlace.isResolved;
+    final locationPrimaryValue =
+        hasResolvedPlace ? resolvedPlace.displayLabel! : coordsDisplay;
+    final String locationSubtitle;
+    if (latestFix == null) {
+      locationSubtitle = 'Last update: $lastUpdateTime';
+    } else if (hasResolvedPlace) {
+      final sourceBadge = _labelSourceBadge(resolvedPlace.source, isUrdu);
+      final areaHint = telemetryState.offlineAreaContext != null
+          ? ' • ${AppStrings.get(isUrdu, 'offline_area_context_prefix')}: ${telemetryState.offlineAreaContext}'
+          : '';
+      locationSubtitle =
+          '$coordsDisplay • $lastUpdateTime (${latestFix.provider}) • $sourceBadge$areaHint';
+    } else if (telemetryState.offlineAreaContext != null) {
+      locationSubtitle =
+          '${AppStrings.get(isUrdu, 'place_name_unavailable')} • $lastUpdateTime (${latestFix.provider}) • ${AppStrings.get(isUrdu, 'offline_area_context_prefix')}: ${telemetryState.offlineAreaContext}';
+    } else {
+      locationSubtitle = 'Last update: $lastUpdateTime (${latestFix.provider})';
+    }
 
     final speedValue = latestFix?.speedKmh != null
         ? '${latestFix!.speedKmh!.toStringAsFixed(1)} km/h'
@@ -387,10 +417,8 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                   _buildTelemetryCard(
                     icon: Icons.location_on_rounded,
                     title: 'Current Location',
-                    value: locationDisplay,
-                    subtitle: latestFix != null
-                        ? 'Last update: $lastUpdateTime (${latestFix.provider})'
-                        : 'Last update: $lastUpdateTime',
+                    value: locationPrimaryValue,
+                    subtitle: locationSubtitle,
                     iconColor: AppTheme.accentBlue,
                   ),
                   const SizedBox(height: AppTheme.spacingMedium),
@@ -1051,18 +1079,36 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
   ) {
     final pending = telemetryState.pendingOutboxCount;
     final trips = telemetryState.tripHistory;
+    final isSyncing = telemetryState.isSyncing;
+    final notifier = ref.read(telemetryControllerProvider.notifier);
+
     final String pendingText;
-    if (pending == 1) {
+    if (isSyncing) {
+      pendingText = AppStrings.get(isUrdu, 'syncing_now');
+    } else if (pending == 1) {
       pendingText = AppStrings.get(isUrdu, 'records_waiting_sync_one');
     } else if (pending > 1) {
       pendingText =
           '$pending ${AppStrings.get(isUrdu, 'records_waiting_sync_many')}';
+    } else if (trips.isNotEmpty) {
+      pendingText = AppStrings.get(isUrdu, 'all_records_synced');
     } else {
       pendingText = AppStrings.get(isUrdu, 'no_pending_outbox');
     }
 
-    final Color accentColor =
-        pending > 0 ? AppTheme.warningColor : AppTheme.pakistanGreen;
+    final String? syncHintText = switch (telemetryState.syncRunStatus) {
+      SyncRunStatus.deferredOffline =>
+        AppStrings.get(isUrdu, 'sync_offline_deferred'),
+      SyncRunStatus.deferredUnauthenticated =>
+        AppStrings.get(isUrdu, 'sync_waiting_signin'),
+      SyncRunStatus.retryScheduled =>
+        AppStrings.get(isUrdu, 'sync_retry_scheduled'),
+      _ => null,
+    };
+
+    final Color accentColor = isSyncing
+        ? AppTheme.accentBlue
+        : (pending > 0 ? AppTheme.warningColor : AppTheme.pakistanGreen);
     final TripHistorySummary? latestTrip = trips.isNotEmpty ? trips.first : null;
 
     return Container(
@@ -1085,7 +1131,7 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                   borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
                 ),
                 child: Icon(
-                  Icons.storage_rounded,
+                  isSyncing ? Icons.cloud_sync_rounded : Icons.storage_rounded,
                   color: accentColor,
                   size: 20,
                 ),
@@ -1106,13 +1152,21 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                       pendingText,
                       style: AppTheme.captionStyle.copyWith(
                         fontSize: 12,
-                        color: pending > 0
-                            ? AppTheme.warningColor
-                            : AppTheme.textSecondary,
-                        fontWeight:
-                            pending > 0 ? FontWeight.w600 : FontWeight.normal,
+                        color: isSyncing
+                            ? AppTheme.accentBlue
+                            : (pending > 0
+                                ? AppTheme.warningColor
+                                : AppTheme.pakistanGreen),
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
+                    if (syncHintText != null && pending > 0 && !isSyncing) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        syncHintText,
+                        style: AppTheme.captionStyle.copyWith(fontSize: 11),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1158,19 +1212,55 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
               style: AppTheme.captionStyle.copyWith(fontSize: 12),
             ),
           const SizedBox(height: 10),
-          OutlinedButton.icon(
-            onPressed: () {
-              unawaited(
-                ref
-                    .read(telemetryControllerProvider.notifier)
-                    .refreshPersistenceSummary(),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final canSyncNow = !isSyncing &&
+                  telemetryState.networkStatus != NetworkStatus.offline &&
+                  pending > 0;
+              return Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        unawaited(notifier.refreshPersistenceSummary());
+                        _showTripHistoryModal(context, isUrdu);
+                      },
+                      icon: const Icon(Icons.timeline_rounded, size: 18),
+                      label: Text(
+                        '${AppStrings.get(isUrdu, 'view_history')} (${trips.length})',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: canSyncNow ? notifier.syncNow : null,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.pakistanGreen,
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: isSyncing
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.cloud_upload_rounded, size: 18),
+                      label: Text(
+                        isSyncing
+                            ? AppStrings.get(isUrdu, 'syncing_now')
+                            : AppStrings.get(isUrdu, 'sync_now'),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ],
               );
-              _showTripHistoryModal(context, isUrdu);
             },
-            icon: const Icon(Icons.timeline_rounded, size: 18),
-            label: Text(
-              '${AppStrings.get(isUrdu, 'view_history')} (${trips.length})',
-            ),
           ),
         ],
       ),
@@ -1191,11 +1281,16 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
         return Consumer(
           builder: (context, modalRef, _) {
             final state = modalRef.watch(telemetryControllerProvider);
+            final notifier =
+                modalRef.read(telemetryControllerProvider.notifier);
             final trips = state.tripHistory;
+            final canSyncNow = !state.isSyncing &&
+                state.networkStatus != NetworkStatus.offline &&
+                state.pendingOutboxCount > 0;
             return SafeArea(
               child: DraggableScrollableSheet(
                 expand: false,
-                initialChildSize: 0.7,
+                initialChildSize: 0.72,
                 minChildSize: 0.4,
                 maxChildSize: 0.92,
                 builder: (_, scrollController) {
@@ -1219,18 +1314,53 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(
-                              AppStrings.get(isUrdu, 'local_trip_history'),
-                              style: AppTheme.titleStyle,
-                            ),
-                            Text(
-                              '${state.pendingOutboxCount} ${AppStrings.get(isUrdu, 'pending_outbox')}',
-                              style: AppTheme.captionStyle.copyWith(
-                                color: state.pendingOutboxCount > 0
-                                    ? AppTheme.warningColor
-                                    : AppTheme.pakistanGreen,
-                                fontWeight: FontWeight.w600,
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    AppStrings.get(
+                                      isUrdu,
+                                      'local_trip_history',
+                                    ),
+                                    style: AppTheme.titleStyle,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    state.isSyncing
+                                        ? AppStrings.get(isUrdu, 'syncing_now')
+                                        : (state.pendingOutboxCount == 0 &&
+                                                trips.isNotEmpty
+                                            ? AppStrings.get(
+                                                isUrdu,
+                                                'all_records_synced',
+                                              )
+                                            : '${state.pendingOutboxCount} ${AppStrings.get(isUrdu, 'pending_outbox')}'),
+                                    style: AppTheme.captionStyle.copyWith(
+                                      color: state.pendingOutboxCount > 0
+                                          ? AppTheme.warningColor
+                                          : AppTheme.pakistanGreen,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
                               ),
+                            ),
+                            TextButton.icon(
+                              onPressed: canSyncNow ? notifier.syncNow : null,
+                              icon: state.isSyncing
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.cloud_upload_rounded,
+                                      size: 16,
+                                    ),
+                              label: Text(AppStrings.get(isUrdu, 'sync_now')),
                             ),
                           ],
                         ),
@@ -1253,7 +1383,9 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                                     final item = trips[index];
                                     return _buildTripHistoryTile(
                                       item,
+                                      state.ephemeralEventLabels,
                                       isUrdu,
+                                      notifier,
                                     );
                                   },
                                 ),
@@ -1270,7 +1402,12 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
     );
   }
 
-  Widget _buildTripHistoryTile(TripHistorySummary summary, bool isUrdu) {
+  Widget _buildTripHistoryTile(
+    TripHistorySummary summary,
+    Map<String, ResolvedPlaceLabel> ephemeralLabels,
+    bool isUrdu,
+    TelemetryController notifier,
+  ) {
     final trip = summary.trip;
     final Color statusColor = switch (trip.status) {
       TripStatus.active => AppTheme.pakistanGreen,
@@ -1289,6 +1426,11 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
       child: ExpansionTile(
         tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        onExpansionChanged: (expanded) {
+          if (expanded) {
+            unawaited(notifier.resolveTripEventLabelsForDisplay(trip.tripId));
+          }
+        },
         title: Text(
           '${_localizedTripStatus(trip.status, isUrdu)} • ${_formatDateTime(trip.startedAtUtc.toLocal())}',
           style: AppTheme.bodyStyle.copyWith(
@@ -1324,45 +1466,83 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
           ),
           const SizedBox(height: 6),
           for (final event in summary.events)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Icon(
-                      Icons.fiber_manual_record,
-                      size: 8,
-                      color: statusColor,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '${event.eventType.dbValue} (${event.syncStatus.dbValue})',
-                          style: AppTheme.captionStyle.copyWith(
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.textPrimary,
-                            fontSize: 12,
-                          ),
+            Builder(
+              builder: (_) {
+                final ephemeral = ephemeralLabels[event.eventId];
+                final resolvedText = event.placeLabel ??
+                    ephemeral?.displayLabel ??
+                    AppStrings.get(isUrdu, 'place_name_unavailable');
+                final effectiveSource = event.placeLabel != null
+                    ? PlaceLabelSource.fromDbValue(event.labelSource)
+                    : (ephemeral?.source ?? PlaceLabelSource.unresolved);
+                final coordsHint =
+                    (event.latitude != null && event.longitude != null)
+                        ? '${event.latitude!.abs().toStringAsFixed(4)}° ${event.latitude! >= 0 ? 'N' : 'S'}, ${event.longitude!.abs().toStringAsFixed(4)}° ${event.longitude! >= 0 ? 'E' : 'W'} • '
+                        : '';
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Icon(
+                          Icons.fiber_manual_record,
+                          size: 8,
+                          color: statusColor,
                         ),
-                        Text(
-                          '${_formatDateTime(event.occurredAtUtc.toLocal())} • ${event.placeLabel ?? AppStrings.get(isUrdu, 'place_unresolved_hint')}',
-                          style: AppTheme.captionStyle.copyWith(fontSize: 11),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${event.eventType.dbValue} (${event.syncStatus.dbValue})',
+                              style: AppTheme.captionStyle.copyWith(
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.textPrimary,
+                                fontSize: 12,
+                              ),
+                            ),
+                            Text(
+                              '$resolvedText • ${_labelSourceBadge(effectiveSource, isUrdu)}',
+                              style: AppTheme.captionStyle.copyWith(
+                                color: AppTheme.textPrimary,
+                                fontSize: 11,
+                              ),
+                            ),
+                            Text(
+                              '$coordsHint${_formatDateTime(event.occurredAtUtc.toLocal())}',
+                              style: AppTheme.captionStyle.copyWith(
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                );
+              },
             ),
         ],
       ),
     );
+  }
+
+  String _labelSourceBadge(PlaceLabelSource source, bool isUrdu) {
+    return switch (source) {
+      PlaceLabelSource.temporaryDisplay =>
+        AppStrings.get(isUrdu, 'temporary_label_badge'),
+      PlaceLabelSource.permanentMapbox =>
+        AppStrings.get(isUrdu, 'saved_label_badge'),
+      PlaceLabelSource.approvedDataset ||
+      PlaceLabelSource.offlineSearch =>
+        AppStrings.get(isUrdu, 'offline_dataset_label_badge'),
+      PlaceLabelSource.unresolved =>
+        AppStrings.get(isUrdu, 'unresolved_label_badge'),
+    };
   }
 
   String _localizedTripStatus(TripStatus status, bool isUrdu) {

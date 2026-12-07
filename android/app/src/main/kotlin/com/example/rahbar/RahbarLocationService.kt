@@ -14,6 +14,7 @@ import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.location.LocationRequest
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -320,12 +321,14 @@ class RahbarLocationService : Service() {
 
         var registeredAny = false
 
-        // On API 31+, verify FUSED_PROVIDER exists in allProviders before requesting it.
+        // On API 31+, request explicit HIGH_ACCURACY FUSED_PROVIDER updates when fine
+        // location is granted so outdoor trips lock GNSS/hardware Doppler speed quickly.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            hasFinePermission() &&
             allProviders.contains(LocationManager.FUSED_PROVIDER) &&
             isProviderEnabledSafe(LocationManager.FUSED_PROVIDER)
         ) {
-            registeredAny = requestUpdatesSafe(LocationManager.FUSED_PROVIDER)
+            registeredAny = requestHighAccuracyFusedUpdates()
         }
 
         // Fall back cleanly to GPS_PROVIDER + NETWORK_PROVIDER when FUSED_PROVIDER is unavailable.
@@ -357,6 +360,29 @@ class RahbarLocationService : Service() {
         updatesRegistered = registeredAny
         if (!registeredAny) {
             emitStatusEvent(error = "no_location_provider")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun requestHighAccuracyFusedUpdates(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        return try {
+            val request = LocationRequest.Builder(3000L)
+                .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+                .setMinUpdateIntervalMillis(1500L)
+                .setMinUpdateDistanceMeters(2.0f)
+                .build()
+            locationManager.requestLocationUpdates(
+                LocationManager.FUSED_PROVIDER,
+                request,
+                ContextCompat.getMainExecutor(this),
+                locationListener,
+            )
+            true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
         }
     }
 

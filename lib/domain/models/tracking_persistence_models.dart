@@ -358,6 +358,7 @@ class TripEventRecord {
   final double? longitude;
   final String? placeLabel;
   final String labelSource;
+  final DateTime? resolvedAtUtc;
   final String? oldValue;
   final String? newValue;
   final int? routeVersionBefore;
@@ -375,6 +376,7 @@ class TripEventRecord {
     this.longitude,
     this.placeLabel,
     this.labelSource = 'unresolved',
+    this.resolvedAtUtc,
     this.oldValue,
     this.newValue,
     this.routeVersionBefore,
@@ -394,6 +396,7 @@ class TripEventRecord {
       'longitude': longitude,
       'place_label': placeLabel,
       'label_source': labelSource,
+      'resolved_at_utc': resolvedAtUtc?.toUtc().toIso8601String(),
       'old_value': oldValue,
       'new_value': newValue,
       'route_version_before': routeVersionBefore,
@@ -414,6 +417,7 @@ class TripEventRecord {
       'longitude': longitude,
       'place_label': placeLabel,
       'label_source': labelSource,
+      'resolved_at_utc': resolvedAtUtc?.toUtc().toIso8601String(),
       'old_value': oldValue,
       'new_value': newValue,
       'route_version_before': routeVersionBefore,
@@ -423,6 +427,7 @@ class TripEventRecord {
   }
 
   factory TripEventRecord.fromMap(Map<String, Object?> map) {
+    final resolvedStr = map['resolved_at_utc'] as String?;
     return TripEventRecord(
       eventId: map['event_id'] as String,
       tripId: map['trip_id'] as String,
@@ -433,6 +438,8 @@ class TripEventRecord {
       longitude: (map['longitude'] as num?)?.toDouble(),
       placeLabel: map['place_label'] as String?,
       labelSource: (map['label_source'] as String?) ?? 'unresolved',
+      resolvedAtUtc:
+          resolvedStr != null ? DateTime.parse(resolvedStr).toUtc() : null,
       oldValue: map['old_value'] as String?,
       newValue: map['new_value'] as String?,
       routeVersionBefore: (map['route_version_before'] as num?)?.toInt(),

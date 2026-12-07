@@ -11,6 +11,8 @@ from app.core.database import Base
 # Import models so SQLAlchemy registers them in Base.metadata
 from app.domain.entities.user import User
 from app.domain.entities.session import DeviceSession
+from app.domain.entities.profile import UserProfile
+from app.domain.entities.trip import Trip, TrackPoint, TripRoute, TripEvent
 
 
 config = context.config

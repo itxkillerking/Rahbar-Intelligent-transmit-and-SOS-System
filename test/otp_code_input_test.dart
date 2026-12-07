@@ -1,8 +1,28 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:rahbar/application/auth/auth_controller.dart';
+import 'package:rahbar/data/repositories/auth_repository.dart';
+import 'package:rahbar/data/storage/token_storage.dart';
+import 'package:rahbar/domain/models/auth/auth_models.dart';
 import 'package:rahbar/presentation/auth/components/otp_code_input.dart';
+import 'package:rahbar/presentation/auth/otp_screen.dart';
+
+class _MockOtpAuthRepo extends Mock implements AuthRepository {}
+class _MockOtpTokenStorage extends Mock implements TokenStorage {}
 
 void main() {
+  setUpAll(() {
+    registerFallbackValue(
+      UserProfile(
+        phoneNumber: '+923000000000',
+        phoneVerified: true,
+        profileCompleted: true,
+      ),
+    );
+  });
+
   testWidgets('OtpCodeInput focus and interaction test', (WidgetTester tester) async {
     final controller = TextEditingController();
     String changedValue = '';
@@ -64,5 +84,68 @@ void main() {
     
     // It should constrain cursor to max length (4)
     expect(controller.selection.baseOffset, 4);
+  });
+
+  testWidgets('Bug Fix 3: Get dev OTP auto-fills boxes and calls verifyOtp exactly once', (tester) async {
+    final mockRepo = _MockOtpAuthRepo();
+    final mockStorage = _MockOtpTokenStorage();
+
+    when(() => mockStorage.getRefreshToken()).thenAnswer((_) async => null);
+    when(() => mockRepo.requestOtp('03001234567')).thenAnswer(
+      (_) async => OtpRequestResponse(message: 'OK', expiresIn: 300, resendAfter: 60),
+    );
+    when(() => mockRepo.getDevOtp('03001234567'))
+        .thenAnswer((_) async => '654321');
+    when(() => mockRepo.verifyOtp('03001234567', '654321')).thenAnswer(
+      (_) async => TokenResponse(
+        accessToken: 'acc',
+        refreshToken: 'ref',
+        tokenType: 'bearer',
+        isNewUser: false,
+        profileCompleted: true,
+        nextStep: 'home',
+      ),
+    );
+    when(() => mockStorage.saveTokens(
+          accessToken: any(named: 'accessToken'),
+          refreshToken: any(named: 'refreshToken'),
+        )).thenAnswer((_) async {});
+    when(() => mockRepo.getProfile()).thenAnswer(
+      (_) async => UserProfile(
+        phoneNumber: '+923001234567',
+        phoneVerified: true,
+        profileCompleted: true,
+      ),
+    );
+    when(() => mockStorage.saveCachedProfile(any())).thenAnswer((_) async {});
+
+    final authController = AuthController(
+      repository: mockRepo,
+      storage: mockStorage,
+    );
+    await authController.requestOtp('03001234567');
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(mockRepo),
+          tokenStorageProvider.overrideWithValue(mockStorage),
+          authControllerProvider.overrideWith((_) => authController),
+        ],
+        child: const MaterialApp(home: Scaffold(body: OtpScreen())),
+      ),
+    );
+    await tester.pump();
+
+    final devOtpBtn = find.text('Get dev OTP (Debug Only)');
+    await tester.ensureVisible(devOtpBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(devOtpBtn);
+    await tester.pumpAndSettle();
+
+    verify(() => mockRepo.getDevOtp('03001234567')).called(1);
+    verify(() => mockRepo.verifyOtp('03001234567', '654321')).called(1);
+    expect(authController.state.errorMessage, isNull);
+    expect(authController.state.status, AuthState.authenticated);
   });
 }

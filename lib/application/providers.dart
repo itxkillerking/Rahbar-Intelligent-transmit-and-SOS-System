@@ -1,41 +1,46 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 
-import '../domain/repositories/emergency_repository.dart';
-import '../domain/services/evidence_service.dart';
-import '../domain/services/location_service.dart';
-import '../domain/services/notification_service.dart';
-import '../domain/services/platform_trigger_service.dart';
-import '../domain/services/storage_service.dart';
-import '../domain/services/synchronization_service.dart';
-import '../domain/services/connectivity_service.dart';
-
+import '../core/network/api_client.dart';
+import '../data/local/rahbar_tracking_database.dart';
 import '../data/mocks/mock_emergency_repository.dart';
 import '../data/mocks/mock_evidence_service.dart';
-import '../data/services/android_location_service_impl.dart';
+import '../data/mocks/mock_fake_call_repository.dart';
+import '../data/mocks/mock_guardian_repository.dart';
 import '../data/mocks/mock_notification_service.dart';
 import '../data/mocks/mock_platform_trigger_service.dart';
 import '../data/mocks/mock_storage_service.dart';
 import '../data/mocks/mock_synchronization_service.dart';
-import '../data/services/connectivity_service_impl.dart';
-
-import '../domain/repositories/guardian_repository.dart';
-import '../data/mocks/mock_guardian_repository.dart';
-
-import '../domain/repositories/fake_call_repository.dart';
-import '../data/mocks/mock_fake_call_repository.dart';
-
-import '../domain/repositories/offline_map_repository.dart';
+import '../data/repositories/http_trip_sync_gateway.dart';
 import '../data/repositories/offline_map_repository_impl.dart';
-import '../data/local/rahbar_tracking_database.dart';
-import '../domain/repositories/tracking_persistence_repository.dart';
 import '../data/repositories/sqlite_tracking_repository.dart';
-import '../domain/models/location_fix.dart';
-import 'auth/auth_controller.dart';
+import '../data/services/android_location_service_impl.dart';
+import '../data/services/connectivity_service_impl.dart';
+import '../data/services/mapbox_reverse_geocoding_service.dart';
+import '../data/services/offline_pakistan_gazetteer.dart';
 import '../data/storage/token_storage.dart';
+import '../domain/models/location_fix.dart';
+import '../domain/repositories/emergency_repository.dart';
+import '../domain/repositories/fake_call_repository.dart';
+import '../domain/repositories/guardian_repository.dart';
+import '../domain/repositories/offline_map_repository.dart';
+import '../domain/repositories/tracking_persistence_repository.dart';
+import '../domain/services/connectivity_service.dart';
+import '../domain/services/evidence_service.dart';
+import '../domain/services/location_service.dart';
+import '../domain/services/notification_service.dart';
+import '../domain/services/platform_trigger_service.dart';
+import '../domain/services/reverse_geocoding_service.dart';
+import '../domain/services/storage_service.dart';
+import '../domain/services/synchronization_service.dart';
+import '../domain/services/trip_sync_gateway.dart';
+import 'auth/auth_controller.dart';
 import 'offline_map_controller.dart';
+import 'sync_worker.dart';
 
 typedef TrackingOwnerIdResolver = Future<String> Function();
 typedef ActiveOfflinePackageResolver = String? Function(LocationFix? fix);
+typedef OfflineAreaContextResolver = String? Function(LocationFix? fix);
 
 // Repositories
 final emergencyRepositoryProvider = Provider<EmergencyRepository>((ref) {
@@ -49,6 +54,7 @@ final guardianRepositoryProvider = Provider<GuardianRepository>((ref) {
 final fakeCallRepositoryProvider = Provider<FakeCallRepository>((ref) {
   return MockFakeCallRepository();
 });
+
 // Services
 final locationServiceProvider = Provider<LocationService>((ref) {
   final service = AndroidLocationServiceImpl();
@@ -86,6 +92,22 @@ final offlineMapRepositoryProvider = Provider<OfflineMapRepository>((ref) {
   );
 });
 
+final offlinePakistanGazetteerProvider =
+    Provider<OfflinePakistanGazetteer>((ref) {
+  return OfflinePakistanGazetteer();
+});
+
+final reverseGeocodingServiceProvider =
+    Provider<ReverseGeocodingService>((ref) {
+  final client = http.Client();
+  ref.onDispose(client.close);
+  return MapboxReverseGeocodingService(
+    httpClient: client,
+    connectivityService: ref.read(connectivityServiceProvider),
+    offlineGazetteer: ref.read(offlinePakistanGazetteerProvider),
+  );
+});
+
 final trackingDatabaseProvider = Provider<RahbarTrackingDatabase>((ref) {
   final db = RahbarTrackingDatabase();
   ref.onDispose(db.close);
@@ -96,6 +118,21 @@ final trackingPersistenceRepositoryProvider =
     Provider<TrackingPersistenceRepository>((ref) {
   return SqliteTrackingRepository(
     database: ref.read(trackingDatabaseProvider),
+  );
+});
+
+final tripSyncGatewayProvider = Provider<TripSyncGateway>((ref) {
+  return HttpTripSyncGateway(
+    apiClient: ref.watch(apiClientProvider),
+    tokenStorage: ref.watch(tokenStorageProvider),
+  );
+});
+
+final syncWorkerProvider = Provider<SyncWorker>((ref) {
+  return SyncWorker(
+    persistence: ref.read(trackingPersistenceRepositoryProvider),
+    gateway: ref.read(tripSyncGatewayProvider),
+    connectivityService: ref.read(connectivityServiceProvider),
   );
 });
 
@@ -113,11 +150,20 @@ final trackingOwnerIdResolverProvider =
       }
     }
     try {
-      final cached = await ref.read(tokenStorageProvider).getCachedProfile();
+      final tokenStorage = ref.read(tokenStorageProvider);
+      final cached = await tokenStorage.getCachedProfile();
       final cachedId = cached?.id?.trim();
       if (cachedId != null && cachedId.isNotEmpty) {
         return cachedId;
       }
+
+      final access = await tokenStorage.getAccessToken();
+      final subFromAccess = TokenStorage.extractSubjectFromJwt(access);
+      if (subFromAccess != null) return subFromAccess;
+
+      final refresh = await tokenStorage.getRefreshToken();
+      final subFromRefresh = TokenStorage.extractSubjectFromJwt(refresh);
+      if (subFromRefresh != null) return subFromRefresh;
     } catch (_) {
       // Safe fallback when secure storage is unavailable in unit tests.
     }
@@ -147,5 +193,25 @@ final activeOfflinePackageResolverProvider =
     } catch (_) {
       return null;
     }
+  };
+});
+
+final offlineAreaContextResolverProvider =
+    Provider<OfflineAreaContextResolver>((ref) {
+  return (LocationFix? fix) {
+    if (fix == null || !ref.exists(offlineMapControllerProvider)) return null;
+    try {
+      final saved = ref.read(offlineMapControllerProvider).savedPackages;
+      for (final pkg in saved) {
+        final spec = pkg.spec;
+        if (fix.latitude >= spec.minLat &&
+            fix.latitude <= spec.maxLat &&
+            fix.longitude >= spec.minLng &&
+            fix.longitude <= spec.maxLng) {
+          return '${spec.areaName}, ${spec.city}';
+        }
+      }
+    } catch (_) {}
+    return null;
   };
 });

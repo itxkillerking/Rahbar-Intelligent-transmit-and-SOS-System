@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:rahbar/data/local/rahbar_tracking_database.dart';
 import 'package:rahbar/data/repositories/sqlite_tracking_repository.dart';
 import 'package:rahbar/domain/models/location_fix.dart';
+import 'package:rahbar/domain/models/place_label.dart';
 import 'package:rahbar/domain/models/tracking_persistence_models.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -335,5 +336,203 @@ void main() {
     } finally {
       await reopenedDb.close();
     }
+  });
+
+  test('migrates v1 DB to v2 adding resolved_at_utc without losing Batch 6 rows', () async {
+    final legacyDbPath = p.join(tempDir.path, 'legacy_v1.db');
+    final rawV1Db = await databaseFactoryFfi.openDatabase(
+      legacyDbPath,
+      options: OpenDatabaseOptions(
+        version: 1,
+        onCreate: (db, version) async {
+          await db.execute('''
+            CREATE TABLE trips (
+              trip_id TEXT PRIMARY KEY,
+              owner_user_id TEXT NOT NULL,
+              status TEXT NOT NULL,
+              started_at_utc TEXT NOT NULL,
+              ended_at_utc TEXT,
+              origin_lat REAL,
+              origin_lng REAL,
+              origin_label TEXT,
+              destination_lat REAL,
+              destination_lng REAL,
+              destination_label TEXT,
+              current_route_version INTEGER NOT NULL DEFAULT 0,
+              offline_package_id TEXT,
+              created_at_utc TEXT NOT NULL,
+              updated_at_utc TEXT NOT NULL
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE track_points (
+              point_id TEXT PRIMARY KEY,
+              trip_id TEXT NOT NULL,
+              sequence_no INTEGER NOT NULL,
+              captured_at_utc TEXT NOT NULL,
+              latitude REAL NOT NULL,
+              longitude REAL NOT NULL,
+              accuracy_m REAL,
+              speed_mps REAL,
+              bearing_deg REAL,
+              altitude_m REAL,
+              provider TEXT NOT NULL,
+              is_mocked INTEGER NOT NULL DEFAULT 0,
+              sync_status TEXT NOT NULL DEFAULT 'pending',
+              retry_count INTEGER NOT NULL DEFAULT 0
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE trip_routes (
+              route_id TEXT PRIMARY KEY,
+              trip_id TEXT NOT NULL,
+              version_no INTEGER NOT NULL,
+              origin_lat REAL NOT NULL,
+              origin_lng REAL NOT NULL,
+              destination_lat REAL NOT NULL,
+              destination_lng REAL NOT NULL,
+              geometry_json TEXT NOT NULL,
+              distance_m REAL NOT NULL,
+              duration_s REAL NOT NULL,
+              router_origin TEXT NOT NULL,
+              created_at_utc TEXT NOT NULL
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE trip_events (
+              event_id TEXT PRIMARY KEY,
+              trip_id TEXT NOT NULL,
+              owner_user_id TEXT NOT NULL,
+              event_type TEXT NOT NULL,
+              occurred_at_utc TEXT NOT NULL,
+              latitude REAL,
+              longitude REAL,
+              place_label TEXT,
+              label_source TEXT NOT NULL DEFAULT 'unresolved',
+              old_value TEXT,
+              new_value TEXT,
+              route_version_before INTEGER,
+              route_version_after INTEGER,
+              payload_json TEXT,
+              sync_status TEXT NOT NULL DEFAULT 'pending'
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE sync_outbox (
+              outbox_id TEXT PRIMARY KEY,
+              entity_type TEXT NOT NULL,
+              entity_id TEXT NOT NULL,
+              trip_id TEXT NOT NULL,
+              payload_json TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'pending',
+              retry_count INTEGER NOT NULL DEFAULT 0,
+              next_retry_at_utc TEXT,
+              last_error TEXT,
+              created_at_utc TEXT NOT NULL,
+              updated_at_utc TEXT NOT NULL
+            )
+          ''');
+          await db.insert('trips', {
+            'trip_id': 'legacy-trip-1',
+            'owner_user_id': 'local_anonymous',
+            'status': 'stopped',
+            'started_at_utc': '2026-12-07T08:00:00Z',
+            'ended_at_utc': '2026-12-07T08:15:00Z',
+            'created_at_utc': '2026-12-07T08:00:00Z',
+            'updated_at_utc': '2026-12-07T08:15:00Z',
+          });
+          await db.insert('trip_events', {
+            'event_id': 'legacy-event-1',
+            'trip_id': 'legacy-trip-1',
+            'owner_user_id': 'local_anonymous',
+            'event_type': 'trip_started',
+            'occurred_at_utc': '2026-12-07T08:00:00Z',
+            'latitude': 31.5204,
+            'longitude': 74.3587,
+          });
+        },
+      ),
+    );
+    await rawV1Db.close();
+
+    final migratedDb = RahbarTrackingDatabase(
+      databaseFactoryOverride: databaseFactoryFfi,
+      databasePathOverride: legacyDbPath,
+    );
+    final migratedRepo = SqliteTrackingRepository(database: migratedDb);
+    try {
+      final details = await migratedRepo.getTripDetails('legacy-trip-1');
+      expect(details, isNotNull);
+      expect(details!.events.single.eventId, 'legacy-event-1');
+      expect(details.events.single.resolvedAtUtc, isNull);
+
+      final db = await migratedDb.database;
+      final cols = await db.rawQuery('PRAGMA table_info(trip_events)');
+      expect(cols.any((c) => c['name'] == 'resolved_at_utc'), isTrue);
+    } finally {
+      await migratedDb.close();
+    }
+  });
+
+  test('rejects temporary_display storage and persists permanent/approved place labels + outbox lifecycle', () async {
+    final trip = await repository.createTripAndStartEvent(
+      ownerUserId: 'user-uuid-label',
+      initialFix: LocationFix(
+        latitude: 31.5204,
+        longitude: 74.3587,
+        accuracyMeters: 8.0,
+        timestamp: DateTime.utc(2026, 12, 8, 9, 0, 0),
+      ),
+    );
+    final startEvent = (await repository.getTripDetails(trip.tripId))!.events.first;
+
+    expect(
+      () => repository.updateEventPlaceLabel(
+        eventId: startEvent.eventId,
+        resolvedLabel: ResolvedPlaceLabel(
+          displayLabel: 'Near Temporary Cafe',
+          source: PlaceLabelSource.temporaryDisplay,
+          resolvedAtUtc: DateTime.utc(2026, 12, 8, 9, 0, 2),
+        ),
+      ),
+      throwsArgumentError,
+    );
+
+    final updatedApproved = await repository.updateEventPlaceLabel(
+      eventId: startEvent.eventId,
+      resolvedLabel: ResolvedPlaceLabel(
+        displayLabel: 'Near Gulberg, Lahore',
+        source: PlaceLabelSource.approvedDataset,
+        resolvedAtUtc: DateTime.utc(2026, 12, 8, 9, 0, 3),
+      ),
+    );
+    expect(updatedApproved?.labelSource, 'approved_dataset');
+    expect(
+      (await repository.getTripDetails(trip.tripId))!.trip.originLabel,
+      'Near Gulberg, Lahore',
+    );
+
+    // Higher-authority permanent_mapbox upgrades approved_dataset and persists
+    final updatedPerm = await repository.updateEventPlaceLabel(
+      eventId: startEvent.eventId,
+      resolvedLabel: ResolvedPlaceLabel(
+        displayLabel: 'Near Liberty Roundabout, Lahore',
+        source: PlaceLabelSource.permanentMapbox,
+        resolvedAtUtc: DateTime.utc(2026, 12, 8, 9, 0, 4),
+      ),
+    );
+    expect(updatedPerm?.labelSource, 'permanent_mapbox');
+
+    // Approved dataset cannot overwrite permanent_mapbox later
+    final keepPerm = await repository.updateEventPlaceLabel(
+      eventId: startEvent.tripId == trip.tripId ? startEvent.eventId : '',
+      resolvedLabel: ResolvedPlaceLabel(
+        displayLabel: 'Near Lower Priority',
+        source: PlaceLabelSource.approvedDataset,
+        resolvedAtUtc: DateTime.utc(2026, 12, 8, 9, 0, 5),
+      ),
+    );
+    expect(keepPerm?.labelSource, 'permanent_mapbox');
+    expect(keepPerm?.placeLabel, 'Near Liberty Roundabout, Lahore');
   });
 }

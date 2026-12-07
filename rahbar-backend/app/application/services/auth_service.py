@@ -90,19 +90,24 @@ class AuthService:
         }
 
     async def refresh_token(self, token: str) -> dict:
+        from jose import JWTError
+        from app.core.security import verify_token
+
         try:
-            from jose import JWTError
-            from app.core.security import verify_token
             payload = verify_token(token)
-            if payload.get("type") != "refresh":
-                return {"error": "invalid_session"}
-                
-            user_id = payload.get("sub")
-            if not user_id:
-                return {"error": "invalid_session"}
-                
-            token_hash = hash_refresh_token(token)
-            
+        except JWTError:
+            return {"error": "invalid_session"}
+
+        if payload.get("type") != "refresh":
+            return {"error": "invalid_session"}
+
+        user_id = payload.get("sub")
+        if not user_id:
+            return {"error": "invalid_session"}
+
+        token_hash = hash_refresh_token(token)
+
+        try:
             stmt = select(DeviceSession).where(
                 DeviceSession.user_id == user_id,
                 DeviceSession.refresh_token_hash == token_hash,
@@ -110,39 +115,41 @@ class AuthService:
             )
             result = await self.db.execute(stmt)
             session = result.scalar_one_or_none()
-            
+
             if not session:
                 await self.db.rollback()
                 return {"error": "invalid_session"}
-                
+
             user_stmt = select(User).where(User.id == user_id)
             user_result = await self.db.execute(user_stmt)
             user = user_result.scalar_one_or_none()
-            
+
             if not user or user.account_status != "active":
                 await self.db.rollback()
                 return {"error": "invalid_session"}
-                
+
             # Rotate tokens
             new_access_token = create_access_token({"sub": str(user.id)})
             new_refresh_token = create_refresh_token({"sub": str(user.id)})
             new_token_hash = hash_refresh_token(new_refresh_token)
-            
+
             session.refresh_token_hash = new_token_hash
             from datetime import datetime, timezone
             session.last_used_at = datetime.now(timezone.utc)
-            
+
             await self.db.commit()
-            
+
             return {
                 "access_token": new_access_token,
                 "refresh_token": new_refresh_token,
                 "token_type": "bearer"
             }
-            
-        except Exception as e:
+
+        except Exception:
             await self.db.rollback()
-            return {"error": "invalid_session"}
+            # Never masquerade a transient DB/Neon cold-start error as HTTP 401:
+            # 503 preserves valid 30-day client credentials cleanly.
+            return {"error": "service_unavailable"}
 
     async def logout(self, token: str) -> dict:
         try:

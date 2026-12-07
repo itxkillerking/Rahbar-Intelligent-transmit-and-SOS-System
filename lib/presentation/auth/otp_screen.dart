@@ -24,6 +24,9 @@ class _OtpScreenState extends ConsumerState<OtpScreen>
   int _countdown = 60;
   Timer? _timer;
   String? _inlineError;
+  bool _isFetchingDevOtp = false;
+  bool _suppressAutoVerifyOnChange = false;
+  String? _lastShakenError;
 
   late AnimationController _shakeCtrl;
 
@@ -60,6 +63,13 @@ class _OtpScreenState extends ConsumerState<OtpScreen>
   }
 
   void _verify() {
+    final currentStatus = ref.read(authControllerProvider).status;
+    if (currentStatus == AuthState.verifyingOtp ||
+        currentStatus == AuthState.authenticated ||
+        currentStatus == AuthState.profileRequired) {
+      return;
+    }
+
     FocusScope.of(context).unfocus();
     final otp = _otpController.text.trim();
 
@@ -78,18 +88,43 @@ class _OtpScreenState extends ConsumerState<OtpScreen>
     if (phone != null) {
       ref.read(authControllerProvider.notifier).requestOtp(phone);
       _startCountdown();
-      setState(() => _inlineError = null);
+      setState(() {
+        _inlineError = null;
+        _lastShakenError = null;
+      });
       _otpController.clear();
     }
   }
 
   Future<void> _devGetOtp() async {
-    final phone = ref.read(authControllerProvider).phoneNumber;
-    if (phone != null) {
+    if (_isFetchingDevOtp) return;
+    final authState = ref.read(authControllerProvider);
+    final phone = authState.phoneNumber;
+    if (phone == null || authState.status == AuthState.verifyingOtp) return;
+
+    setState(() {
+      _isFetchingDevOtp = true;
+      _inlineError = null;
+      _lastShakenError = null;
+    });
+
+    try {
       final otp = await ref.read(authRepositoryProvider).getDevOtp(phone);
-      if (otp != null) {
-        _otpController.text = otp;
-        _verify();
+      if (!mounted || otp == null || otp.trim().isEmpty) return;
+
+      final cleanOtp = otp.trim();
+      _suppressAutoVerifyOnChange = true;
+      _otpController.value = TextEditingValue(
+        text: cleanOtp,
+        selection: TextSelection.collapsed(offset: cleanOtp.length),
+      );
+      _suppressAutoVerifyOnChange = false;
+
+      _verify();
+    } finally {
+      _suppressAutoVerifyOnChange = false;
+      if (mounted) {
+        setState(() => _isFetchingDevOtp = false);
       }
     }
   }
@@ -103,13 +138,16 @@ class _OtpScreenState extends ConsumerState<OtpScreen>
 
     final displayError = _inlineError ?? authState.errorMessage;
     if (authState.errorMessage != null && _inlineError == null) {
-      // Backend error occurred (invalid OTP usually triggers state update)
-      // We don't want to infinite loop, but a shake on re-build if it's an error state
-      if (!isVerifying && authState.errorMessage!.contains('Invalid')) {
+      if (!isVerifying &&
+          authState.errorMessage!.contains('Invalid') &&
+          _lastShakenError != authState.errorMessage) {
+        _lastShakenError = authState.errorMessage;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && !_shakeCtrl.isAnimating) _shakeCtrl.forward(from: 0.0);
         });
       }
+    } else if (authState.errorMessage == null) {
+      _lastShakenError = null;
     }
 
     // Mask phone number
@@ -226,7 +264,13 @@ class _OtpScreenState extends ConsumerState<OtpScreen>
                                 if (displayError != null) {
                                   setState(() => _inlineError = null);
                                 }
-                                if (val.length == 6 && !isVerifying) {
+                                final currentStatus =
+                                    ref.read(authControllerProvider).status;
+                                if (!_suppressAutoVerifyOnChange &&
+                                    val.length == 6 &&
+                                    currentStatus != AuthState.verifyingOtp &&
+                                    currentStatus != AuthState.authenticated &&
+                                    currentStatus != AuthState.profileRequired) {
                                   _verify();
                                 }
                               },
@@ -400,9 +444,17 @@ class _OtpScreenState extends ConsumerState<OtpScreen>
 
                           if (kDebugMode)
                             TextButton(
-                              onPressed: _devGetOtp,
-                              child: const Text('Get dev OTP (Debug Only)',
-                                  style: TextStyle(color: AppTheme.errorColor)),
+                              onPressed: (_isFetchingDevOtp || isVerifying)
+                                  ? null
+                                  : _devGetOtp,
+                              child: Text(
+                                _isFetchingDevOtp
+                                    ? 'Fetching dev OTP...'
+                                    : 'Get dev OTP (Debug Only)',
+                                style: const TextStyle(
+                                  color: AppTheme.errorColor,
+                                ),
+                              ),
                             ),
 
                           const Spacer(),
