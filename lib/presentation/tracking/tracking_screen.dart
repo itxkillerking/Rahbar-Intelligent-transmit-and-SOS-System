@@ -15,6 +15,7 @@ import '../../core/theme/app_theme.dart';
 import '../../domain/models/emergency_status.dart';
 import '../../domain/models/location_fix.dart';
 import '../../domain/models/offline_map_package.dart';
+import '../../domain/models/tracking_persistence_models.dart';
 import '../shared/components/premium_header.dart';
 import '../shared/widgets/status_chip.dart';
 import 'offline_maps_screen.dart';
@@ -246,6 +247,11 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
               .read(telemetryControllerProvider.notifier)
               .refreshLocationReadiness(fetchSingleFix: true),
         );
+        unawaited(
+          ref
+              .read(telemetryControllerProvider.notifier)
+              .refreshPersistenceSummary(),
+        );
       }
     });
 
@@ -370,6 +376,8 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                   ),
                   const SizedBox(height: AppTheme.spacingMedium),
                   _buildOfflineMapsCard(context, offlineMapState, isUrdu),
+                  const SizedBox(height: AppTheme.spacingMedium),
+                  _buildLocalTripHistoryCard(context, telemetryState, isUrdu),
                   const SizedBox(height: AppTheme.spacingLarge),
                   Text(
                     AppStrings.get(isUrdu, 'live_telemetry'),
@@ -435,6 +443,7 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                               ? 'Live'
                               : AppStrings.get(isUrdu, 'unavailable'),
                           iconColor: AppTheme.accentBlue,
+                          singleLineHeader: true,
                         ),
                       ),
                       const SizedBox(width: AppTheme.spacingMedium),
@@ -447,6 +456,7 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                               ? 'Live'
                               : AppStrings.get(isUrdu, 'unavailable'),
                           iconColor: AppTheme.accentBlue,
+                          singleLineHeader: true,
                         ),
                       ),
                       const SizedBox(width: AppTheme.spacingMedium),
@@ -468,6 +478,7 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                               : (latestFix != null
                                   ? AppTheme.safeColor
                                   : AppTheme.textSecondary),
+                          singleLineHeader: true,
                         ),
                       ),
                     ],
@@ -1033,6 +1044,346 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
     );
   }
 
+  Widget _buildLocalTripHistoryCard(
+    BuildContext context,
+    TelemetryState telemetryState,
+    bool isUrdu,
+  ) {
+    final pending = telemetryState.pendingOutboxCount;
+    final trips = telemetryState.tripHistory;
+    final String pendingText;
+    if (pending == 1) {
+      pendingText = AppStrings.get(isUrdu, 'records_waiting_sync_one');
+    } else if (pending > 1) {
+      pendingText =
+          '$pending ${AppStrings.get(isUrdu, 'records_waiting_sync_many')}';
+    } else {
+      pendingText = AppStrings.get(isUrdu, 'no_pending_outbox');
+    }
+
+    final Color accentColor =
+        pending > 0 ? AppTheme.warningColor : AppTheme.pakistanGreen;
+    final TripHistorySummary? latestTrip = trips.isNotEmpty ? trips.first : null;
+
+    return Container(
+      padding: const EdgeInsets.all(AppTheme.spacingMedium),
+      decoration: BoxDecoration(
+        color: AppTheme.surfaceColor,
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+        boxShadow: AppTheme.premiumShadow,
+        border: Border.all(color: accentColor.withValues(alpha: 0.25)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: accentColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+                ),
+                child: Icon(
+                  Icons.storage_rounded,
+                  color: accentColor,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      AppStrings.get(isUrdu, 'local_trip_history'),
+                      style: AppTheme.bodyStyle.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      pendingText,
+                      style: AppTheme.captionStyle.copyWith(
+                        fontSize: 12,
+                        color: pending > 0
+                            ? AppTheme.warningColor
+                            : AppTheme.textSecondary,
+                        fontWeight:
+                            pending > 0 ? FontWeight.w600 : FontWeight.normal,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (latestTrip != null)
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppTheme.backgroundColor,
+                borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${_localizedTripStatus(latestTrip.trip.status, isUrdu)} • ${_formatDateTime(latestTrip.trip.startedAtUtc.toLocal())}',
+                          style: AppTheme.captionStyle.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: AppTheme.textPrimary,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${latestTrip.pointCount} ${AppStrings.get(isUrdu, 'saved_points')} • ${latestTrip.eventCount} ${AppStrings.get(isUrdu, 'events_count')}',
+                          style: AppTheme.captionStyle.copyWith(fontSize: 11),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            Text(
+              AppStrings.get(isUrdu, 'no_trips_saved'),
+              style: AppTheme.captionStyle.copyWith(fontSize: 12),
+            ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: () {
+              unawaited(
+                ref
+                    .read(telemetryControllerProvider.notifier)
+                    .refreshPersistenceSummary(),
+              );
+              _showTripHistoryModal(context, isUrdu);
+            },
+            icon: const Icon(Icons.timeline_rounded, size: 18),
+            label: Text(
+              '${AppStrings.get(isUrdu, 'view_history')} (${trips.length})',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showTripHistoryModal(BuildContext context, bool isUrdu) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppTheme.surfaceColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.cornerRadiusLg),
+        ),
+      ),
+      builder: (modalContext) {
+        return Consumer(
+          builder: (context, modalRef, _) {
+            final state = modalRef.watch(telemetryControllerProvider);
+            final trips = state.tripHistory;
+            return SafeArea(
+              child: DraggableScrollableSheet(
+                expand: false,
+                initialChildSize: 0.7,
+                minChildSize: 0.4,
+                maxChildSize: 0.92,
+                builder: (_, scrollController) {
+                  return Padding(
+                    padding: const EdgeInsets.all(AppTheme.spacingMedium),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Center(
+                          child: Container(
+                            width: 40,
+                            height: 4,
+                            margin: const EdgeInsets.only(bottom: 12),
+                            decoration: BoxDecoration(
+                              color: AppTheme.textSecondary
+                                  .withValues(alpha: 0.3),
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              AppStrings.get(isUrdu, 'local_trip_history'),
+                              style: AppTheme.titleStyle,
+                            ),
+                            Text(
+                              '${state.pendingOutboxCount} ${AppStrings.get(isUrdu, 'pending_outbox')}',
+                              style: AppTheme.captionStyle.copyWith(
+                                color: state.pendingOutboxCount > 0
+                                    ? AppTheme.warningColor
+                                    : AppTheme.pakistanGreen,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Expanded(
+                          child: trips.isEmpty
+                              ? Center(
+                                  child: Text(
+                                    AppStrings.get(isUrdu, 'no_trips_saved'),
+                                    style: AppTheme.captionStyle,
+                                    textAlign: TextAlign.center,
+                                  ),
+                                )
+                              : ListView.separated(
+                                  controller: scrollController,
+                                  itemCount: trips.length,
+                                  separatorBuilder: (_, __) =>
+                                      const SizedBox(height: 10),
+                                  itemBuilder: (_, index) {
+                                    final item = trips[index];
+                                    return _buildTripHistoryTile(
+                                      item,
+                                      isUrdu,
+                                    );
+                                  },
+                                ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildTripHistoryTile(TripHistorySummary summary, bool isUrdu) {
+    final trip = summary.trip;
+    final Color statusColor = switch (trip.status) {
+      TripStatus.active => AppTheme.pakistanGreen,
+      TripStatus.paused => AppTheme.warningColor,
+      TripStatus.needsAttention => AppTheme.warningColor,
+      TripStatus.completed || TripStatus.stopped => AppTheme.accentBlue,
+      TripStatus.cancelled || TripStatus.planned => AppTheme.textSecondary,
+    };
+
+    return Container(
+      decoration: BoxDecoration(
+        color: AppTheme.backgroundColor,
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+        border: Border.all(color: statusColor.withValues(alpha: 0.25)),
+      ),
+      child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+        title: Text(
+          '${_localizedTripStatus(trip.status, isUrdu)} • ${_formatDateTime(trip.startedAtUtc.toLocal())}',
+          style: AppTheme.bodyStyle.copyWith(
+            fontWeight: FontWeight.bold,
+            fontSize: 13,
+          ),
+        ),
+        subtitle: Text(
+          '${summary.pointCount} ${AppStrings.get(isUrdu, 'saved_points')} • ${summary.eventCount} ${AppStrings.get(isUrdu, 'events_count')} • ${summary.pendingOutboxCount} ${AppStrings.get(isUrdu, 'pending_outbox')}',
+          style: AppTheme.captionStyle.copyWith(fontSize: 11),
+        ),
+        children: [
+          if (trip.endedAtUtc != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Text(
+                  'Ended: ${_formatDateTime(trip.endedAtUtc!.toLocal())}',
+                  style: AppTheme.captionStyle.copyWith(fontSize: 11),
+                ),
+              ),
+            ),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Text(
+              AppStrings.get(isUrdu, 'trip_timeline'),
+              style: AppTheme.captionStyle.copyWith(
+                fontWeight: FontWeight.w700,
+                color: AppTheme.textPrimary,
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          for (final event in summary.events)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Icon(
+                      Icons.fiber_manual_record,
+                      size: 8,
+                      color: statusColor,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${event.eventType.dbValue} (${event.syncStatus.dbValue})',
+                          style: AppTheme.captionStyle.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: AppTheme.textPrimary,
+                            fontSize: 12,
+                          ),
+                        ),
+                        Text(
+                          '${_formatDateTime(event.occurredAtUtc.toLocal())} • ${event.placeLabel ?? AppStrings.get(isUrdu, 'place_unresolved_hint')}',
+                          style: AppTheme.captionStyle.copyWith(fontSize: 11),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  String _localizedTripStatus(TripStatus status, bool isUrdu) {
+    return switch (status) {
+      TripStatus.active => AppStrings.get(isUrdu, 'trip_status_active'),
+      TripStatus.paused => AppStrings.get(isUrdu, 'trip_status_paused'),
+      TripStatus.stopped => AppStrings.get(isUrdu, 'trip_status_stopped'),
+      TripStatus.completed => AppStrings.get(isUrdu, 'trip_status_completed'),
+      TripStatus.needsAttention =>
+        AppStrings.get(isUrdu, 'trip_status_needs_attention'),
+      TripStatus.cancelled => AppStrings.get(isUrdu, 'trip_status_cancelled'),
+      TripStatus.planned => AppStrings.get(isUrdu, 'trip_status_planned'),
+    };
+  }
+
+  String _formatDateTime(DateTime localDt) {
+    final m = localDt.month.toString().padLeft(2, '0');
+    final d = localDt.day.toString().padLeft(2, '0');
+    return '$d/$m ${_formatTime(localDt)}';
+  }
+
   Widget _buildTelemetryCard({
     required IconData icon,
     required String title,
@@ -1040,6 +1391,7 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
     required String subtitle,
     Color? valueColor,
     required Color iconColor,
+    bool singleLineHeader = false,
   }) {
     return Container(
       padding: const EdgeInsets.all(AppTheme.spacingMedium),
@@ -1063,15 +1415,28 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
               ),
               const SizedBox(width: AppTheme.spacingSmall),
               Expanded(
-                child: Text(
-                  title,
-                  style: AppTheme.captionStyle.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                  maxLines: 2,
-                  softWrap: true,
-                  overflow: TextOverflow.ellipsis,
-                ),
+                child: singleLineHeader
+                    ? FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Text(
+                          title,
+                          style: AppTheme.captionStyle.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                          maxLines: 1,
+                          softWrap: false,
+                        ),
+                      )
+                    : Text(
+                        title,
+                        style: AppTheme.captionStyle.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                        maxLines: 2,
+                        softWrap: true,
+                        overflow: TextOverflow.ellipsis,
+                      ),
               ),
             ],
           ),

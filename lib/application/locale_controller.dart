@@ -142,6 +142,25 @@ class AppStrings {
     'weak_signal_badge': 'Weak Signal',
     'approximate_badge': 'Approximate',
     'fine_badge': 'Precise',
+    // Batch 6 Local Persistence & Outbox UI
+    'records_waiting_sync_one': '1 record waiting to sync.',
+    'records_waiting_sync_many': 'records waiting to sync.',
+    'no_pending_outbox': 'No records waiting in outbox',
+    'local_trip_history': 'Local Trip History',
+    'view_history': 'View History',
+    'no_trips_saved': 'No trips saved on this device yet. Tap Start Trip to record locally.',
+    'trip_timeline': 'Journey Timeline',
+    'saved_points': 'Points',
+    'events_count': 'Events',
+    'pending_outbox': 'Pending Outbox',
+    'place_unresolved_hint': 'Place name unavailable (pending Batch 7)',
+    'trip_status_active': 'Active',
+    'trip_status_paused': 'Paused',
+    'trip_status_stopped': 'Stopped',
+    'trip_status_completed': 'Completed',
+    'trip_status_needs_attention': 'Needs Attention',
+    'trip_status_cancelled': 'Cancelled',
+    'trip_status_planned': 'Planned',
   };
 
   static const Map<String, String> _ur = {
@@ -260,6 +279,25 @@ class AppStrings {
     'weak_signal_badge': 'کمزور سگنل',
     'approximate_badge': 'تخمینی',
     'fine_badge': 'عین درست',
+    // Batch 6 Local Persistence & Outbox UI
+    'records_waiting_sync_one': '1 ریکارڈ سنک ہونے کا منتظر ہے۔',
+    'records_waiting_sync_many': 'ریکارڈز سنک ہونے کے منتظر ہیں۔',
+    'no_pending_outbox': 'آؤٹ باکس میں کوئی ریکارڈ زیر التوا نہیں',
+    'local_trip_history': 'مقامی سفر کی تاریخ',
+    'view_history': 'تاریخ دیکھیں',
+    'no_trips_saved': 'اس ڈیوائس پر ابھی کوئی سفر محفوظ نہیں ہے۔ مقامی ریکارڈنگ کے لیے ٹرپ شروع کریں دبائیں۔',
+    'trip_timeline': 'سفر کی ٹائم لائن',
+    'saved_points': 'پوائنٹس',
+    'events_count': 'ایونٹس',
+    'pending_outbox': 'زیر التوا آؤٹ باکس',
+    'place_unresolved_hint': 'جگہ کا نام دستیاب نہیں (بیچ 7)',
+    'trip_status_active': 'فعال',
+    'trip_status_paused': 'موقوف',
+    'trip_status_stopped': 'بند شدہ',
+    'trip_status_completed': 'مکمل',
+    'trip_status_needs_attention': 'توجہ درکار ہے',
+    'trip_status_cancelled': 'منسوخ',
+    'trip_status_planned': 'منصوبہ بند',
   };
 
   static String get(bool isUrdu, String key) {

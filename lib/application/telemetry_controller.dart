@@ -7,6 +7,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/logging/app_logger.dart';
 import '../domain/models/location_fix.dart';
 import '../domain/models/telemetry_record.dart';
+import '../domain/models/tracking_persistence_models.dart';
+import '../domain/repositories/tracking_persistence_repository.dart';
 import '../domain/services/location_service.dart';
 import 'providers.dart';
 
@@ -24,6 +26,10 @@ class TelemetryState {
   final double sessionDistanceMeters;
   final int fixesRecordedCount;
   final bool isAutoFollowingCamera;
+  final String? activeTripId;
+  final int pendingOutboxCount;
+  final List<TripHistorySummary> tripHistory;
+  final bool isHistoryLoading;
 
   TelemetryState({
     this.networkStatus = NetworkStatus.online,
@@ -37,9 +43,14 @@ class TelemetryState {
     this.sessionDistanceMeters = 0.0,
     this.fixesRecordedCount = 0,
     this.isAutoFollowingCamera = true,
+    this.activeTripId,
+    this.pendingOutboxCount = 0,
+    this.tripHistory = const [],
+    this.isHistoryLoading = false,
   }) : lastUpdate = lastUpdate ?? DateTime.now();
 
-  int get pendingSyncCount => records.where((r) => r.status != 'Synced').length;
+  /// Honest persistent outbox pending count (never in-memory fake sync status).
+  int get pendingSyncCount => pendingOutboxCount;
 
   LocationFix? get displayFix => lastAccurateFix ?? latestFix;
 
@@ -72,6 +83,11 @@ class TelemetryState {
     double? sessionDistanceMeters,
     int? fixesRecordedCount,
     bool? isAutoFollowingCamera,
+    String? activeTripId,
+    bool clearActiveTripId = false,
+    int? pendingOutboxCount,
+    List<TripHistorySummary>? tripHistory,
+    bool? isHistoryLoading,
     bool clearFixes = false,
   }) {
     return TelemetryState(
@@ -89,6 +105,11 @@ class TelemetryState {
       fixesRecordedCount: fixesRecordedCount ?? this.fixesRecordedCount,
       isAutoFollowingCamera:
           isAutoFollowingCamera ?? this.isAutoFollowingCamera,
+      activeTripId:
+          clearActiveTripId ? null : (activeTripId ?? this.activeTripId),
+      pendingOutboxCount: pendingOutboxCount ?? this.pendingOutboxCount,
+      tripHistory: tripHistory ?? this.tripHistory,
+      isHistoryLoading: isHistoryLoading ?? this.isHistoryLoading,
     );
   }
 }
@@ -100,25 +121,139 @@ class TelemetryController extends StateNotifier<TelemetryState> {
   StreamSubscription<LocationFix>? _locationSubscription;
   StreamSubscription<LocationReadinessStatus>? _readinessSubscription;
   LocationFix? _lastDistanceFix;
+  String? _activeOwnerUserId;
+  Future<void> _writeQueue = Future<void>.value();
+  bool _hasCompletedInitialConnectivityCheck = false;
+  late final TrackingPersistenceRepository _persistence;
 
   TelemetryController(this._ref) : super(TelemetryState()) {
+    _persistence = _ref.read(trackingPersistenceRepositoryProvider);
     _init();
   }
 
   LocationService get _locationService => _ref.read(locationServiceProvider);
 
+  Future<T> _enqueueDbWrite<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _writeQueue = _writeQueue.catchError((_) {}).then((_) async {
+      try {
+        final result = await action();
+        if (!completer.isCompleted) {
+          completer.complete(result);
+        }
+      } catch (e, st) {
+        if (!completer.isCompleted) {
+          completer.completeError(e, st);
+        }
+      }
+    });
+    return completer.future;
+  }
+
   Future<void> _init() async {
     _initConnectivity();
     _initLocationStreams();
     await refreshLocationReadiness();
+    await _reconcileAndRestorePersistence();
+  }
+
+  Future<void> _reconcileAndRestorePersistence() async {
+    try {
+      final readiness = await _locationService.checkReadiness();
+      if (!mounted) return;
+
+      await _enqueueDbWrite(() async {
+        final reconciled = await _persistence.reconcileInterruptedTrips(
+          isLocationServiceRunning: readiness.isServiceRunning,
+        );
+        if (reconciled.isNotEmpty) {
+          AppLogger.info(
+            'Reconciled ${reconciled.length} interrupted tracking session(s).',
+          );
+        }
+
+        String? restoredTripId;
+        String? restoredOwnerId;
+        int restoredPointCount = 0;
+        double restoredDistanceMeters = 0.0;
+        LocationFix? restoredLatestFix;
+        LocationFix? restoredAccurateFix;
+
+        if (readiness.isServiceRunning) {
+          final openTrip = await _persistence.getOpenTrip();
+          if (openTrip != null) {
+            restoredTripId = openTrip.tripId;
+            restoredOwnerId = openTrip.ownerUserId;
+            final points =
+                await _persistence.getTrackPointsForTrip(openTrip.tripId);
+            restoredPointCount = points.length;
+            LocationFix? prevAccurate;
+            for (final pt in points) {
+              final fix = LocationFix(
+                latitude: pt.latitude,
+                longitude: pt.longitude,
+                accuracyMeters: pt.accuracyMeters,
+                altitudeMeters: pt.altitudeMeters,
+                speedMetersPerSec: pt.speedMps,
+                headingDegrees: pt.bearingDeg,
+                timestamp: pt.capturedAtUtc,
+                provider: pt.provider,
+                isMock: pt.isMocked,
+              );
+              restoredLatestFix = fix;
+              if (!fix.isWeakSignal) {
+                if (prevAccurate != null) {
+                  restoredDistanceMeters += calculateHaversineMeters(
+                    prevAccurate.latitude,
+                    prevAccurate.longitude,
+                    fix.latitude,
+                    fix.longitude,
+                  );
+                }
+                prevAccurate = fix;
+                restoredAccurateFix = fix;
+              }
+            }
+            _lastDistanceFix = prevAccurate;
+          }
+        }
+
+        final pendingCount = await _persistence.countPendingOutbox();
+        final history = await _persistence.loadTripHistory(limit: 25);
+        if (!mounted) return;
+
+        _activeOwnerUserId = restoredOwnerId;
+        state = state.copyWith(
+          activeTripId: restoredTripId,
+          fixesRecordedCount: restoredPointCount,
+          sessionDistanceMeters: restoredDistanceMeters,
+          latestFix: restoredLatestFix,
+          lastAccurateFix: restoredAccurateFix,
+          currentLocation: (restoredAccurateFix ?? restoredLatestFix)
+                  ?.formattedCoordinates ??
+              state.currentLocation,
+          pendingOutboxCount: pendingCount,
+          tripHistory: history,
+        );
+      });
+    } catch (e) {
+      AppLogger.error('SQLite startup reconciliation failed', e);
+    }
   }
 
   void _initConnectivity() {
     final connectivity = _ref.read(connectivityServiceProvider);
 
-    connectivity.checkConnectivity().then(_updateConnectionStatus);
-    _connectivitySubscription =
-        connectivity.onConnectivityChanged.listen(_updateConnectionStatus);
+    connectivity.checkConnectivity().then((results) {
+      _hasCompletedInitialConnectivityCheck = true;
+      _updateConnectionStatus(results, recordTripEvent: false);
+    });
+    _connectivitySubscription = connectivity.onConnectivityChanged.listen(
+      (results) => _updateConnectionStatus(
+        results,
+        recordTripEvent: _hasCompletedInitialConnectivityCheck,
+      ),
+    );
   }
 
   void _initLocationStreams() {
@@ -128,15 +263,21 @@ class TelemetryController extends StateNotifier<TelemetryState> {
         _locationService.readinessStream.listen(_handleStreamReadiness);
   }
 
-  void _updateConnectionStatus(List<ConnectivityResult> results) {
+  void _updateConnectionStatus(
+    List<ConnectivityResult> results, {
+    required bool recordTripEvent,
+  }) {
     if (!mounted) return;
-    if (results.contains(ConnectivityResult.none) || results.isEmpty) {
+    final isDisconnected =
+        results.contains(ConnectivityResult.none) || results.isEmpty;
+
+    if (isDisconnected) {
       if (state.networkStatus != NetworkStatus.offline) {
-        setOffline();
+        setOffline(recordTripEvent: recordTripEvent);
       }
     } else {
       if (state.networkStatus == NetworkStatus.offline) {
-        setOnline();
+        setOnline(recordTripEvent: recordTripEvent);
       }
     }
   }
@@ -147,6 +288,23 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     _locationSubscription?.cancel();
     _readinessSubscription?.cancel();
     super.dispose();
+  }
+
+  Future<void> refreshPersistenceSummary() async {
+    try {
+      await _enqueueDbWrite(() async {
+        final pending = await _persistence.countPendingOutbox();
+        final history = await _persistence.loadTripHistory(limit: 25);
+        if (!mounted) return;
+        state = state.copyWith(
+          pendingOutboxCount: pending,
+          tripHistory: history,
+          isHistoryLoading: false,
+        );
+      });
+    } catch (e) {
+      AppLogger.error('Failed refreshing local SQLite trip history', e);
+    }
   }
 
   Future<void> refreshLocationReadiness({bool fetchSingleFix = false}) async {
@@ -170,7 +328,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     final fix = await _locationService.getSingleFix();
     if (!mounted) return;
     if (fix != null) {
-      _applyFix(fix, accumulateDistance: false, recordEntry: false);
+      _applyFixToMemoryState(fix, accumulateDistance: false, recordEntry: false);
     }
   }
 
@@ -191,6 +349,12 @@ class TelemetryController extends StateNotifier<TelemetryState> {
 
   Future<bool> openDeviceLocationSettings() {
     return _locationService.openDeviceLocationSettings();
+  }
+
+  Future<String> _resolveOwnerUserId() async {
+    final resolver = _ref.read(trackingOwnerIdResolverProvider);
+    final resolved = await resolver();
+    return resolved.trim().isNotEmpty ? resolved.trim() : 'local_anonymous';
   }
 
   Future<bool> startTracking() async {
@@ -231,31 +395,70 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       if (!mounted) return false;
     }
 
-    final started = await _locationService.startTrackingService();
+    final ownerUserId = await _resolveOwnerUserId();
     if (!mounted) return false;
 
-    if (!started) {
-      final refreshed = await _locationService.checkReadiness();
-      if (!mounted) return false;
-      state = state.copyWith(
-        readiness: refreshed,
-        trackingStatus: _deriveStatusFromReadiness(
-          refreshed,
-          fallbackOnReady: TrackingSessionStatus.error,
-        ),
-      );
+    final packageId = _ref
+        .read(activeOfflinePackageResolverProvider)(state.displayFix);
+
+    late final TripRecord createdTrip;
+    try {
+      createdTrip = await _enqueueDbWrite(() async {
+        final trip = await _persistence.createTripAndStartEvent(
+          ownerUserId: ownerUserId,
+          initialFix: state.displayFix,
+          offlinePackageId: packageId,
+        );
+        return trip;
+      });
+    } catch (e) {
+      AppLogger.error('Failed creating SQLite trip session', e);
+      state = state.copyWith(trackingStatus: TrackingSessionStatus.error);
       return false;
     }
+    if (!mounted) return false;
 
     _lastDistanceFix = null;
+    _activeOwnerUserId = ownerUserId;
     state = state.copyWith(
       readiness: readiness.copyWith(isServiceRunning: true, isPaused: false),
       trackingStatus: TrackingSessionStatus.active,
+      activeTripId: createdTrip.tripId,
       sessionDistanceMeters: 0.0,
       fixesRecordedCount: 0,
       isAutoFollowingCamera: true,
     );
 
+    final started = await _locationService.startTrackingService();
+    if (!mounted) return false;
+
+    if (!started) {
+      await _enqueueDbWrite(() async {
+        await _persistence.transitionTripStatusAndEvent(
+          tripId: createdTrip.tripId,
+          ownerUserId: ownerUserId,
+          nextStatus: TripStatus.needsAttention,
+          eventType: TripEventType.tripStopped,
+          fix: state.displayFix,
+          extraPayload: {'reason': 'location_service_start_failed'},
+        );
+      });
+      final refreshed = await _locationService.checkReadiness();
+      if (!mounted) return false;
+      _activeOwnerUserId = null;
+      state = state.copyWith(
+        readiness: refreshed,
+        clearActiveTripId: true,
+        trackingStatus: _deriveStatusFromReadiness(
+          refreshed,
+          fallbackOnReady: TrackingSessionStatus.error,
+        ),
+      );
+      await refreshPersistenceSummary();
+      return false;
+    }
+
+    await refreshPersistenceSummary();
     AppLogger.info('Live GPS tracking service started.');
     return true;
   }
@@ -269,10 +472,28 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     if (!mounted) return false;
     if (!paused) return false;
 
+    final tripId = state.activeTripId;
+    final ownerId = _activeOwnerUserId ?? 'local_anonymous';
+    final snapshotFix = state.displayFix;
+
     state = state.copyWith(
       readiness: state.readiness.copyWith(isPaused: true),
       trackingStatus: TrackingSessionStatus.paused,
     );
+
+    if (tripId != null) {
+      await _enqueueDbWrite(() async {
+        await _persistence.transitionTripStatusAndEvent(
+          tripId: tripId,
+          ownerUserId: ownerId,
+          nextStatus: TripStatus.paused,
+          eventType: TripEventType.tripPaused,
+          fix: snapshotFix,
+        );
+      });
+      await refreshPersistenceSummary();
+    }
+
     AppLogger.info('Live GPS tracking paused.');
     return true;
   }
@@ -311,19 +532,42 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     if (!mounted) return false;
     if (!resumed) return false;
 
+    final tripId = state.activeTripId;
+    final ownerId = _activeOwnerUserId ?? 'local_anonymous';
+    final snapshotFix = state.displayFix;
+
     state = state.copyWith(
       readiness: readiness.copyWith(isServiceRunning: true, isPaused: false),
       trackingStatus: TrackingSessionStatus.active,
     );
+
+    if (tripId != null) {
+      await _enqueueDbWrite(() async {
+        await _persistence.transitionTripStatusAndEvent(
+          tripId: tripId,
+          ownerUserId: ownerId,
+          nextStatus: TripStatus.active,
+          eventType: TripEventType.tripResumed,
+          fix: snapshotFix,
+        );
+      });
+      await refreshPersistenceSummary();
+    }
+
     AppLogger.info('Live GPS tracking resumed.');
     return true;
   }
 
   Future<bool> stopTracking() async {
+    final tripId = state.activeTripId;
+    final ownerId = _activeOwnerUserId ?? 'local_anonymous';
+    final finalFix = state.displayFix;
+
     await _locationService.stopTrackingService();
     if (!mounted) return false;
 
     _lastDistanceFix = null;
+    _activeOwnerUserId = null;
     final readiness = await _locationService.checkReadiness();
     if (!mounted) return false;
 
@@ -333,8 +577,23 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     );
     state = state.copyWith(
       readiness: stoppedReadiness,
+      clearActiveTripId: true,
       trackingStatus: _deriveStatusFromReadiness(stoppedReadiness),
     );
+
+    if (tripId != null) {
+      await _enqueueDbWrite(() async {
+        await _persistence.transitionTripStatusAndEvent(
+          tripId: tripId,
+          ownerUserId: ownerId,
+          nextStatus: TripStatus.stopped,
+          eventType: TripEventType.tripStopped,
+          fix: finalFix,
+        );
+      });
+      await refreshPersistenceSummary();
+    }
+
     AppLogger.info('Live GPS tracking stopped.');
     return true;
   }
@@ -353,16 +612,40 @@ class TelemetryController extends StateNotifier<TelemetryState> {
 
   void _handleStreamFix(LocationFix fix) {
     if (!mounted) return;
+    final tripId = state.activeTripId;
     // Enforce pause/stop sampling guard: ignore fixes unless tracking is active.
     if (state.trackingStatus != TrackingSessionStatus.active) {
       return;
     }
-    _applyFix(fix, accumulateDistance: true, recordEntry: true);
+
+    _applyFixToMemoryState(fix, accumulateDistance: true, recordEntry: true);
+
+    if (tripId == null) return;
+    _enqueueDbWrite(() async {
+      // Re-check active trip and sampling status after awaiting prior queue items.
+      if (!mounted ||
+          state.trackingStatus != TrackingSessionStatus.active ||
+          state.activeTripId != tripId) {
+        return;
+      }
+      await _persistence.appendTrackPoint(tripId: tripId, fix: fix);
+      if (!mounted) return;
+      final pending = await _persistence.countPendingOutbox();
+      final history = await _persistence.loadTripHistory(limit: 25);
+      if (!mounted) return;
+      state = state.copyWith(
+        pendingOutboxCount: pending,
+        tripHistory: history,
+      );
+    }).catchError((Object e) {
+      if (mounted) {
+        AppLogger.error('Failed persisting track point to SQLite', e);
+      }
+    });
   }
 
   void _handleStreamReadiness(LocationReadinessStatus eventReadiness) {
     if (!mounted) return;
-    // Preserve permanentlyDenied classification if coarse/fine both absent.
     final mergedPerm =
         (eventReadiness.permissionState == LocationPermissionState.denied &&
                 state.readiness.permissionState ==
@@ -377,7 +660,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     );
   }
 
-  void _applyFix(
+  void _applyFixToMemoryState(
     LocationFix fix, {
     required bool accumulateDistance,
     required bool recordEntry,
@@ -399,8 +682,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       _lastDistanceFix = fix;
     }
 
-    final displayCoord =
-        (nextAccurateFix ?? fix).formattedCoordinates;
+    final displayCoord = (nextAccurateFix ?? fix).formattedCoordinates;
 
     var updatedRecords = state.records;
     if (recordEntry && !isWeak) {
@@ -408,7 +690,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
         id: fix.timestamp.millisecondsSinceEpoch.toString(),
         timestamp: fix.timestamp,
         location: fix.formattedCoordinates,
-        status: 'Cached Locally',
+        status: 'Pending',
       );
       updatedRecords = [...state.records, entry];
     }
@@ -470,75 +752,74 @@ class TelemetryController extends StateNotifier<TelemetryState> {
 
   static double _degToRad(double degrees) => degrees * (pi / 180.0);
 
-  void setOffline() {
-    state = state.copyWith(networkStatus: NetworkStatus.offline);
-    AppLogger.info('Telemetry state changed: Offline');
+  void _recordNetworkEventIfTripOpen(TripEventType eventType) {
+    final tripId = state.activeTripId;
+    if (tripId == null) return;
+    if (!state.isTrackingActive && !state.isTrackingPaused) return;
+
+    final ownerId = _activeOwnerUserId ?? 'local_anonymous';
+    final fix = state.displayFix;
+
+    _enqueueDbWrite(() async {
+      if (!mounted || state.activeTripId != tripId) return;
+      await _persistence.appendTripEvent(
+        tripId: tripId,
+        ownerUserId: ownerId,
+        eventType: eventType,
+        fix: fix,
+      );
+      final pending = await _persistence.countPendingOutbox();
+      final history = await _persistence.loadTripHistory(limit: 25);
+      if (!mounted) return;
+      state = state.copyWith(
+        pendingOutboxCount: pending,
+        tripHistory: history,
+      );
+    }).catchError((Object e) {
+      AppLogger.error('Failed recording connectivity trip event', e);
+    });
   }
 
-  void setOnline() async {
+  void setOffline({bool recordTripEvent = true}) {
+    state = state.copyWith(networkStatus: NetworkStatus.offline);
+    AppLogger.info('Telemetry state changed: Offline');
+    if (recordTripEvent) {
+      _recordNetworkEventIfTripOpen(TripEventType.networkLost);
+    }
+  }
+
+  void setOnline({bool recordTripEvent = true}) async {
     if (state.networkStatus == NetworkStatus.online) return;
 
     state = state.copyWith(networkStatus: NetworkStatus.reconnecting);
     AppLogger.info('Telemetry state changed: Reconnecting');
+    if (recordTripEvent) {
+      _recordNetworkEventIfTripOpen(TripEventType.networkRestored);
+    }
 
     await Future.delayed(const Duration(seconds: 1));
     if (!mounted) return;
 
+    // Connectivity restoration must NEVER mark local outbox records as synced.
     state = state.copyWith(networkStatus: NetworkStatus.online);
-    AppLogger.info('Telemetry state changed: Online (local session)');
+    AppLogger.info(
+      'Telemetry state changed: Online (local outbox records remain pending until server ACK)',
+    );
   }
 
+  /// Sync is handled in Batch 8 via per-record backend acknowledgements.
+  /// Kept as an honest no-op refresher so existing dev panel callers compile safely.
   Future<void> simulateSync() async {
-    if (state.pendingSyncCount == 0) return;
-
-    state = state.copyWith(networkStatus: NetworkStatus.syncing);
-    AppLogger.info('Telemetry state changed: Syncing');
-
-    var intermediateRecords = state.records.map((r) {
-      if (r.status == 'Cached Locally') {
-        return r.copyWith(status: 'Pending Sync');
-      }
-      return r;
-    }).toList();
-
-    state = state.copyWith(records: intermediateRecords);
-
-    await Future.delayed(const Duration(seconds: 2));
-    if (!mounted) return;
-
-    final updatedRecords = state.records.map((r) {
-      if (r.status == 'Pending Sync') {
-        return r.copyWith(status: 'Synced');
-      }
-      return r;
-    }).toList();
-
-    state = state.copyWith(
-      records: updatedRecords,
-      networkStatus: NetworkStatus.online,
-      lastUpdate: DateTime.now(),
+    await refreshPersistenceSummary();
+    AppLogger.info(
+      'Batch 8 backend sync not yet implemented; all SQLite outbox rows remain pending.',
     );
-    AppLogger.info('Telemetry state changed: Online (Sync Complete)');
   }
 
   Future<void> addMockTelemetry() async {
-    final recordStatus = state.networkStatus == NetworkStatus.online
-        ? 'Synced'
-        : 'Cached Locally';
-
-    final newRecord = TelemetryRecord(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
-      timestamp: DateTime.now(),
-      location: state.currentLocation,
-      status: recordStatus,
+    AppLogger.info(
+      'Mock telemetry disabled in Batch 6; start a live trip to persist SQLite points.',
     );
-
-    state = state.copyWith(
-      records: [...state.records, newRecord],
-      lastUpdate: DateTime.now(),
-    );
-
-    AppLogger.info('Mock telemetry added. Status: $recordStatus');
   }
 }
 

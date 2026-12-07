@@ -26,6 +26,16 @@ import '../data/mocks/mock_fake_call_repository.dart';
 
 import '../domain/repositories/offline_map_repository.dart';
 import '../data/repositories/offline_map_repository_impl.dart';
+import '../data/local/rahbar_tracking_database.dart';
+import '../domain/repositories/tracking_persistence_repository.dart';
+import '../data/repositories/sqlite_tracking_repository.dart';
+import '../domain/models/location_fix.dart';
+import 'auth/auth_controller.dart';
+import '../data/storage/token_storage.dart';
+import 'offline_map_controller.dart';
+
+typedef TrackingOwnerIdResolver = Future<String> Function();
+typedef ActiveOfflinePackageResolver = String? Function(LocationFix? fix);
 
 // Repositories
 final emergencyRepositoryProvider = Provider<EmergencyRepository>((ref) {
@@ -74,4 +84,68 @@ final offlineMapRepositoryProvider = Provider<OfflineMapRepository>((ref) {
   return OfflineMapRepositoryImpl(
     connectivityService: ref.read(connectivityServiceProvider),
   );
+});
+
+final trackingDatabaseProvider = Provider<RahbarTrackingDatabase>((ref) {
+  final db = RahbarTrackingDatabase();
+  ref.onDispose(db.close);
+  return db;
+});
+
+final trackingPersistenceRepositoryProvider =
+    Provider<TrackingPersistenceRepository>((ref) {
+  return SqliteTrackingRepository(
+    database: ref.read(trackingDatabaseProvider),
+  );
+});
+
+final trackingOwnerIdResolverProvider =
+    Provider<TrackingOwnerIdResolver>((ref) {
+  return () async {
+    if (ref.exists(authControllerProvider)) {
+      try {
+        final profileId = ref.read(authControllerProvider).profile?.id?.trim();
+        if (profileId != null && profileId.isNotEmpty) {
+          return profileId;
+        }
+      } catch (_) {
+        // Ignore in isolated/test scopes.
+      }
+    }
+    try {
+      final cached = await ref.read(tokenStorageProvider).getCachedProfile();
+      final cachedId = cached?.id?.trim();
+      if (cachedId != null && cachedId.isNotEmpty) {
+        return cachedId;
+      }
+    } catch (_) {
+      // Safe fallback when secure storage is unavailable in unit tests.
+    }
+    return 'local_anonymous';
+  };
+});
+
+final activeOfflinePackageResolverProvider =
+    Provider<ActiveOfflinePackageResolver>((ref) {
+  return (LocationFix? fix) {
+    if (!ref.exists(offlineMapControllerProvider)) return null;
+    try {
+      final saved = ref.read(offlineMapControllerProvider).savedPackages;
+      if (saved.isEmpty) return null;
+      if (fix != null) {
+        for (final pkg in saved) {
+          final spec = pkg.spec;
+          if (fix.latitude >= spec.minLat &&
+              fix.latitude <= spec.maxLat &&
+              fix.longitude >= spec.minLng &&
+              fix.longitude <= spec.maxLng) {
+            return spec.id;
+          }
+        }
+      }
+      return saved.first.spec.id;
+    } catch (_) {
+      return null;
+    }
+  };
 });

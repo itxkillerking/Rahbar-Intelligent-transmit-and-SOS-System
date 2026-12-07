@@ -1,13 +1,19 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:rahbar/application/providers.dart';
 import 'package:rahbar/application/telemetry_controller.dart';
+import 'package:rahbar/data/local/rahbar_tracking_database.dart';
+import 'package:rahbar/data/repositories/sqlite_tracking_repository.dart';
 import 'package:rahbar/domain/models/location_fix.dart';
+import 'package:rahbar/domain/models/tracking_persistence_models.dart';
 import 'package:rahbar/domain/services/connectivity_service.dart';
 import 'package:rahbar/domain/services/location_service.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class FakeLocationService implements LocationService {
   LocationReadinessStatus readiness = const LocationReadinessStatus(
@@ -147,37 +153,74 @@ class FakeConnectivityService implements ConnectivityService {
   }
 }
 
-Future<void> _pumpMicrotasks() async {
-  await Future<void>.delayed(Duration.zero);
-  await Future<void>.delayed(Duration.zero);
+Future<void> _pumpMicrotasks([TelemetryController? controller]) async {
+  await Future<void>.delayed(const Duration(milliseconds: 25));
+  if (controller != null) {
+    await controller.refreshPersistenceSummary();
+  }
 }
 
 void main() {
+  setUpAll(() {
+    sqfliteFfiInit();
+  });
+
   late FakeLocationService fakeLocationService;
   late FakeConnectivityService fakeConnectivityService;
+  late Directory tempDir;
+  late String dbPath;
   late ProviderContainer container;
 
-  setUp(() {
-    fakeLocationService = FakeLocationService();
-    fakeConnectivityService = FakeConnectivityService();
-    container = ProviderContainer(
+  ProviderContainer createTestContainer({
+    String ownerUserId = 'owner-uuid-123',
+    String? offlinePackageId = 'pk-punjab-lahore',
+  }) {
+    return ProviderContainer(
       overrides: [
         locationServiceProvider.overrideWithValue(fakeLocationService),
         connectivityServiceProvider.overrideWithValue(fakeConnectivityService),
+        trackingDatabaseProvider.overrideWith((ref) {
+          final db = RahbarTrackingDatabase(
+            databaseFactoryOverride: databaseFactoryFfi,
+            databasePathOverride: dbPath,
+          );
+          ref.onDispose(db.close);
+          return db;
+        }),
+        trackingOwnerIdResolverProvider.overrideWithValue(
+          () async => ownerUserId,
+        ),
+        activeOfflinePackageResolverProvider.overrideWithValue(
+          (_) => offlinePackageId,
+        ),
       ],
     );
+  }
+
+  setUp(() async {
+    fakeLocationService = FakeLocationService();
+    fakeConnectivityService = FakeConnectivityService();
+    tempDir =
+        await Directory.systemTemp.createTemp('rahbar_telemetry_ctrl_test_');
+    dbPath = p.join(tempDir.path, 'telemetry_ctrl.db');
+    container = createTestContainer();
   });
 
   tearDown(() async {
     container.dispose();
+    // Allow async SQLite close in ref.onDispose to settle before deleting dir.
+    await Future<void>.delayed(const Duration(milliseconds: 25));
     await fakeLocationService.dispose();
     await fakeConnectivityService.dispose();
+    if (await tempDir.exists()) {
+      await tempDir.delete(recursive: true);
+    }
   });
 
   test('defaults to Pakistan fallback camera until live GPS fix arrives',
       () async {
     final controller = container.read(telemetryControllerProvider.notifier);
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
 
     var state = container.read(telemetryControllerProvider);
     expect(state.usesPakistanFallback, isTrue);
@@ -197,7 +240,7 @@ void main() {
         provider: 'fused',
       ),
     );
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
 
     state = container.read(telemetryControllerProvider);
     expect(state.usesPakistanFallback, isFalse);
@@ -231,7 +274,7 @@ void main() {
     );
 
     final controller = container.read(telemetryControllerProvider.notifier);
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
 
     expect(
       container.read(telemetryControllerProvider).trackingStatus,
@@ -258,7 +301,7 @@ void main() {
         isLocationEnabled: true,
       ),
     );
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
 
     started = await controller.startTracking();
     expect(started, isFalse);
@@ -275,7 +318,7 @@ void main() {
         isLocationEnabled: false,
       ),
     );
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
 
     started = await controller.startTracking();
     expect(started, isFalse);
@@ -292,7 +335,7 @@ void main() {
         isLocationEnabled: true,
       ),
     );
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
 
     started = await controller.startTracking();
     expect(started, isTrue);
@@ -306,7 +349,7 @@ void main() {
   test('weak GPS (>35m) keeps previous accurate fix and skips distance delta',
       () async {
     final controller = container.read(telemetryControllerProvider.notifier);
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
     await controller.startTracking();
 
     final fix1 = LocationFix(
@@ -317,7 +360,7 @@ void main() {
       provider: 'gps',
     );
     fakeLocationService.emitFix(fix1);
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
 
     var state = container.read(telemetryControllerProvider);
     expect(state.isWeakSignal, isFalse);
@@ -333,7 +376,7 @@ void main() {
       provider: 'network',
     );
     fakeLocationService.emitFix(weakFix);
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
 
     state = container.read(telemetryControllerProvider);
     expect(state.isWeakSignal, isTrue);
@@ -352,7 +395,7 @@ void main() {
       provider: 'gps',
     );
     fakeLocationService.emitFix(fix2);
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
 
     state = container.read(telemetryControllerProvider);
     expect(state.isWeakSignal, isFalse);
@@ -363,7 +406,7 @@ void main() {
   test('accumulates Haversine distance across accurate sequential fixes',
       () async {
     final controller = container.read(telemetryControllerProvider.notifier);
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
     await controller.startTracking();
 
     fakeLocationService.emitFix(
@@ -390,7 +433,7 @@ void main() {
         timestamp: DateTime(2026, 12, 7, 10, 5, 20),
       ),
     );
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
 
     final state = container.read(telemetryControllerProvider);
     expect(state.fixesRecordedCount, 3);
@@ -399,7 +442,7 @@ void main() {
 
   test('enforces pause, resume, and stop sampling guards', () async {
     final controller = container.read(telemetryControllerProvider.notifier);
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
 
     // Idle state ignores stream fixes
     fakeLocationService.emitFix(
@@ -410,7 +453,7 @@ void main() {
         timestamp: DateTime(2026, 12, 7, 10, 10, 0),
       ),
     );
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
     expect(container.read(telemetryControllerProvider).fixesRecordedCount, 0);
     expect(container.read(telemetryControllerProvider).latestFix, isNull);
 
@@ -424,7 +467,7 @@ void main() {
         timestamp: DateTime(2026, 12, 7, 10, 10, 10),
       ),
     );
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
     expect(container.read(telemetryControllerProvider).fixesRecordedCount, 1);
 
     // Pause ignores fixes until resumed
@@ -444,7 +487,7 @@ void main() {
         timestamp: DateTime(2026, 12, 7, 10, 10, 20),
       ),
     );
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
     expect(container.read(telemetryControllerProvider).fixesRecordedCount, 1);
     expect(container.read(telemetryControllerProvider).sessionDistanceMeters, 0.0);
 
@@ -465,7 +508,7 @@ void main() {
         timestamp: DateTime(2026, 12, 7, 10, 10, 30),
       ),
     );
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
     expect(container.read(telemetryControllerProvider).fixesRecordedCount, 2);
     expect(
       container.read(telemetryControllerProvider).sessionDistanceMeters,
@@ -489,7 +532,7 @@ void main() {
         timestamp: DateTime(2026, 12, 7, 10, 10, 40),
       ),
     );
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
     expect(container.read(telemetryControllerProvider).fixesRecordedCount, 2);
   });
 
@@ -503,7 +546,7 @@ void main() {
     );
 
     final controller = container.read(telemetryControllerProvider.notifier);
-    await _pumpMicrotasks();
+    await _pumpMicrotasks(controller);
 
     final started = await controller.startTracking();
     expect(started, isTrue);
@@ -513,5 +556,189 @@ void main() {
       container.read(telemetryControllerProvider).readiness.hasNotificationPermission,
       isTrue,
     );
+  });
+
+  test(
+      'persists trip lifecycle, weak raw fixes, offline connectivity events, and never marks outbox synced on reconnect',
+      () async {
+    final controller = container.read(telemetryControllerProvider.notifier);
+    await _pumpMicrotasks(controller);
+
+    expect(await controller.startTracking(), isTrue);
+    final tripId = container.read(telemetryControllerProvider).activeTripId;
+    expect(tripId, isNotNull);
+
+    fakeLocationService.emitFix(
+      LocationFix(
+        latitude: 31.5204,
+        longitude: 74.3587,
+        accuracyMeters: 7.5,
+        timestamp: DateTime.utc(2026, 12, 7, 10, 0, 10),
+        provider: 'fused',
+      ),
+    );
+    fakeLocationService.emitFix(
+      LocationFix(
+        latitude: 31.5900,
+        longitude: 74.4100,
+        accuracyMeters: 65.0,
+        timestamp: DateTime.utc(2026, 12, 7, 10, 0, 20),
+        provider: 'network',
+      ),
+    );
+    await _pumpMicrotasks(controller);
+
+    expect(container.read(telemetryControllerProvider).sessionDistanceMeters, 0.0);
+
+    expect(await controller.pauseTracking(), isTrue);
+    fakeLocationService.emitFix(
+      LocationFix(
+        latitude: 31.5300,
+        longitude: 74.3700,
+        accuracyMeters: 5.0,
+        timestamp: DateTime.utc(2026, 12, 7, 10, 0, 30),
+      ),
+    );
+    await _pumpMicrotasks(controller);
+
+    fakeConnectivityService.emit([ConnectivityResult.none]);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    fakeConnectivityService.emit([ConnectivityResult.wifi]);
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    await controller.simulateSync();
+
+    expect(await controller.resumeTracking(), isTrue);
+    fakeLocationService.emitFix(
+      LocationFix(
+        latitude: 31.5214,
+        longitude: 74.3587,
+        accuracyMeters: 8.0,
+        timestamp: DateTime.utc(2026, 12, 7, 10, 1, 0),
+        provider: 'fused',
+      ),
+    );
+    await _pumpMicrotasks(controller);
+    expect(await controller.stopTracking(), isTrue);
+    await _pumpMicrotasks(controller);
+
+    final verifyDb = RahbarTrackingDatabase(
+      databaseFactoryOverride: databaseFactoryFfi,
+      databasePathOverride: dbPath,
+    );
+    final verifyRepo = SqliteTrackingRepository(database: verifyDb);
+    try {
+      final details = await verifyRepo.getTripDetails(tripId!);
+      expect(details, isNotNull);
+      expect(details!.trip.ownerUserId, 'owner-uuid-123');
+      expect(details.trip.offlinePackageId, 'pk-punjab-lahore');
+      expect(details.trip.status, TripStatus.stopped);
+      expect(details.pointCount, 3);
+      expect(
+        details.events.map((e) => e.eventType).toList(),
+        containsAllInOrder([
+          TripEventType.tripStarted,
+          TripEventType.tripPaused,
+          TripEventType.networkLost,
+          TripEventType.networkRestored,
+          TripEventType.tripResumed,
+          TripEventType.tripStopped,
+        ]),
+      );
+
+      final outbox = await verifyRepo.getOutboxItemsForTrip(tripId);
+      expect(
+        outbox.every((item) => item.status == SyncOutboxStatus.pending),
+        isTrue,
+      );
+      expect(
+        container.read(telemetryControllerProvider).pendingOutboxCount,
+        outbox.length,
+      );
+    } finally {
+      await verifyDb.close();
+    }
+  });
+
+  test(
+      'survives simulated process restart/reboot and reconciles interrupted open trip on next startup',
+      () async {
+    final controller1 = container.read(telemetryControllerProvider.notifier);
+    await _pumpMicrotasks(controller1);
+
+    expect(await controller1.startTracking(), isTrue);
+    final tripId = container.read(telemetryControllerProvider).activeTripId!;
+
+    fakeLocationService.emitFix(
+      LocationFix(
+        latitude: 31.5851,
+        longitude: 74.3488,
+        accuracyMeters: 9.0,
+        timestamp: DateTime.utc(2026, 12, 7, 12, 0, 10),
+      ),
+    );
+    await _pumpMicrotasks(controller1);
+    final pendingBeforeKill =
+        container.read(telemetryControllerProvider).pendingOutboxCount;
+    expect(pendingBeforeKill, greaterThan(0));
+
+    // Simulate process death or phone reboot without calling stopTracking.
+    container.dispose();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    fakeLocationService.readiness = const LocationReadinessStatus(
+      permissionState: LocationPermissionState.grantedFine,
+      isLocationEnabled: true,
+      hasNotificationPermission: true,
+      isServiceRunning: false,
+    );
+
+    container = createTestContainer();
+    final controller2 = container.read(telemetryControllerProvider.notifier);
+    await _pumpMicrotasks(controller2);
+
+    final stateAfterRestart = container.read(telemetryControllerProvider);
+    expect(stateAfterRestart.activeTripId, isNull);
+    expect(stateAfterRestart.tripHistory.length, 1);
+    expect(stateAfterRestart.tripHistory.first.trip.tripId, tripId);
+    expect(
+      stateAfterRestart.tripHistory.first.trip.status,
+      TripStatus.needsAttention,
+    );
+    expect(stateAfterRestart.tripHistory.first.pointCount, 1);
+    expect(stateAfterRestart.pendingOutboxCount, pendingBeforeKill + 1);
+  });
+
+  test(
+      'serialized SQLite write queue drops delayed stream fix if pause races immediately after emission',
+      () async {
+    final controller = container.read(telemetryControllerProvider.notifier);
+    await _pumpMicrotasks(controller);
+
+    expect(await controller.startTracking(), isTrue);
+    final tripId = container.read(telemetryControllerProvider).activeTripId!;
+
+    // Emit fix and immediately call pause before microtask delivery finishes.
+    fakeLocationService.emitFix(
+      LocationFix(
+        latitude: 31.5204,
+        longitude: 74.3587,
+        accuracyMeters: 8.0,
+        timestamp: DateTime.utc(2026, 12, 7, 13, 0, 1),
+      ),
+    );
+    expect(await controller.pauseTracking(), isTrue);
+    await _pumpMicrotasks(controller);
+
+    final verifyDb = RahbarTrackingDatabase(
+      databaseFactoryOverride: databaseFactoryFfi,
+      databasePathOverride: dbPath,
+    );
+    final verifyRepo = SqliteTrackingRepository(database: verifyDb);
+    try {
+      final points = await verifyRepo.getTrackPointsForTrip(tripId);
+      expect(points, isEmpty);
+    } finally {
+      await verifyDb.close();
+    }
   });
 }

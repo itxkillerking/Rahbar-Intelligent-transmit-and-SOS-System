@@ -1,0 +1,339 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:rahbar/data/local/rahbar_tracking_database.dart';
+import 'package:rahbar/data/repositories/sqlite_tracking_repository.dart';
+import 'package:rahbar/domain/models/location_fix.dart';
+import 'package:rahbar/domain/models/tracking_persistence_models.dart';
+import 'package:sqflite/sqflite.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  setUpAll(() {
+    sqfliteFfiInit();
+  });
+
+  late Directory tempDir;
+  late String dbPath;
+  late RahbarTrackingDatabase trackingDb;
+  late SqliteTrackingRepository repository;
+
+  setUp(() async {
+    tempDir = await Directory.systemTemp.createTemp('rahbar_sqlite_repo_test_');
+    dbPath = p.join(tempDir.path, 'tracking_test.db');
+    trackingDb = RahbarTrackingDatabase(
+      databaseFactoryOverride: databaseFactoryFfi,
+      databasePathOverride: dbPath,
+    );
+    repository = SqliteTrackingRepository(database: trackingDb);
+  });
+
+  tearDown(() async {
+    await trackingDb.close();
+    if (await tempDir.exists()) {
+      await tempDir.delete(recursive: true);
+    }
+  });
+
+  test('initializes schema, PRAGMAs, foreign keys, and indexes', () async {
+    final db = await trackingDb.database;
+
+    final fkRows = await db.rawQuery('PRAGMA foreign_keys');
+    expect(Sqflite.firstIntValue(fkRows), 1);
+
+    final journalRows = await db.rawQuery('PRAGMA journal_mode');
+    final mode = journalRows.first.values.first.toString().toLowerCase();
+    expect(mode, anyOf('wal', 'delete', 'memory'));
+
+    final tables = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'table'",
+    );
+    final tableNames = tables.map((r) => r['name'] as String).toSet();
+    expect(
+      tableNames,
+      containsAll([
+        'trips',
+        'track_points',
+        'trip_routes',
+        'trip_events',
+        'sync_outbox',
+      ]),
+    );
+
+    final indexes = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'index'",
+    );
+    final indexNames = indexes.map((r) => r['name'] as String).toSet();
+    expect(
+      indexNames,
+      containsAll([
+        'idx_trips_owner_started',
+        'idx_track_points_trip_seq',
+        'idx_trip_routes_trip_ver',
+        'idx_trip_events_trip_time',
+        'idx_sync_outbox_status_created',
+        'idx_sync_outbox_trip_status',
+      ]),
+    );
+  });
+
+  test(
+      'commits trips, monotonic track points, and outbox rows atomically with operation create/update tags',
+      () async {
+    final initialFix = LocationFix(
+      latitude: 31.5204,
+      longitude: 74.3587,
+      accuracyMeters: 8.0,
+      timestamp: DateTime.utc(2026, 12, 7, 10, 0, 0),
+      provider: 'fused',
+    );
+
+    final trip = await repository.createTripAndStartEvent(
+      ownerUserId: 'user-uuid-001',
+      initialFix: initialFix,
+      offlinePackageId: 'pk-punjab-lahore',
+    );
+    expect(trip.status, TripStatus.active);
+    expect(trip.ownerUserId, 'user-uuid-001');
+    expect(trip.offlinePackageId, 'pk-punjab-lahore');
+
+    final p1 = await repository.appendTrackPoint(
+      tripId: trip.tripId,
+      fix: initialFix,
+    );
+    final p2 = await repository.appendTrackPoint(
+      tripId: trip.tripId,
+      fix: LocationFix(
+        latitude: 31.5250,
+        longitude: 74.3620,
+        accuracyMeters: 68.0, // weak GPS raw fix must still persist cleanly
+        timestamp: DateTime.utc(2026, 12, 7, 10, 0, 10),
+        provider: 'network',
+      ),
+    );
+    final p3 = await repository.appendTrackPoint(
+      tripId: trip.tripId,
+      fix: LocationFix(
+        latitude: 31.5220,
+        longitude: 74.3595,
+        accuracyMeters: 11.0,
+        timestamp: DateTime.utc(2026, 12, 7, 10, 0, 20),
+        provider: 'fused',
+      ),
+    );
+
+    expect(p1.sequenceNo, 1);
+    expect(p2.sequenceNo, 2);
+    expect(p2.accuracyMeters, 68.0);
+    expect(p3.sequenceNo, 3);
+    expect(await repository.countPendingOutbox(), 5);
+
+    await repository.transitionTripStatusAndEvent(
+      tripId: trip.tripId,
+      ownerUserId: 'user-uuid-001',
+      nextStatus: TripStatus.paused,
+      eventType: TripEventType.tripPaused,
+      fix: initialFix,
+    );
+    await repository.transitionTripStatusAndEvent(
+      tripId: trip.tripId,
+      ownerUserId: 'user-uuid-001',
+      nextStatus: TripStatus.stopped,
+      eventType: TripEventType.tripStopped,
+      fix: initialFix,
+    );
+
+    final outbox = await repository.getOutboxItemsForTrip(trip.tripId);
+    expect(outbox.length, 9);
+    expect(outbox.every((item) => item.status == SyncOutboxStatus.pending), isTrue);
+
+    final tripOutboxPayloads = outbox
+        .where((item) => item.entityType == OutboxEntityType.trip)
+        .map((item) => jsonDecode(item.payloadJson) as Map<String, dynamic>)
+        .toList();
+    expect(tripOutboxPayloads.length, 3);
+    expect(tripOutboxPayloads[0]['operation'], 'create');
+    expect(tripOutboxPayloads[1]['operation'], 'update');
+    expect(tripOutboxPayloads[1]['status'], 'paused');
+    expect(tripOutboxPayloads[2]['operation'], 'update');
+    expect(tripOutboxPayloads[2]['status'], 'stopped');
+
+    final details = await repository.getTripDetails(trip.tripId);
+    expect(details, isNotNull);
+    expect(details!.pointCount, 3);
+    expect(details.eventCount, 3);
+    expect(details.events.first.placeLabel, isNull);
+    expect(details.events.first.labelSource, 'unresolved');
+  });
+
+  test(
+      'preserves append-only route versions and keeps destination_changed distinct from route_deviation and route_recalculated',
+      () async {
+    final t0 = DateTime.utc(2026, 12, 7, 11, 0, 0);
+    final startFix = LocationFix(
+      latitude: 31.5204,
+      longitude: 74.3587,
+      accuracyMeters: 9.0,
+      timestamp: t0,
+    );
+    final trip = await repository.createTripAndStartEvent(
+      ownerUserId: 'user-uuid-002',
+      startedAtUtc: t0,
+      initialFix: startFix,
+    );
+
+    final r1 = await repository.appendRouteSnapshotAndEvent(
+      tripId: trip.tripId,
+      ownerUserId: 'user-uuid-002',
+      eventType: TripEventType.routeRecalculated,
+      occurredAtUtc: t0.add(const Duration(seconds: 10)),
+      originLat: 31.5204,
+      originLng: 74.3587,
+      destinationLat: 31.5100,
+      destinationLng: 74.3400,
+      geometryJson: '{"type":"LineString","coordinates":[[74.3587,31.5204]]}',
+      distanceMeters: 2500.0,
+      durationSeconds: 360.0,
+      routerOrigin: 'OFFLINE',
+      fix: startFix,
+      newValue: 'Liberty Market, Lahore',
+    );
+    expect(r1.versionNo, 1);
+
+    await repository.appendTripEvent(
+      tripId: trip.tripId,
+      ownerUserId: 'user-uuid-002',
+      eventType: TripEventType.destinationChanged,
+      occurredAtUtc: t0.add(const Duration(seconds: 20)),
+      fix: startFix,
+      oldValue: 'Liberty Market, Lahore',
+      newValue: 'Packages Mall, Lahore',
+      routeVersionBefore: 1,
+      routeVersionAfter: 2,
+    );
+
+    await repository.appendTripEvent(
+      tripId: trip.tripId,
+      ownerUserId: 'user-uuid-002',
+      eventType: TripEventType.routeDeviation,
+      occurredAtUtc: t0.add(const Duration(seconds: 30)),
+      fix: startFix,
+      routeVersionBefore: 1,
+    );
+
+    final r2 = await repository.appendRouteSnapshotAndEvent(
+      tripId: trip.tripId,
+      ownerUserId: 'user-uuid-002',
+      eventType: TripEventType.routeRecalculated,
+      occurredAtUtc: t0.add(const Duration(seconds: 40)),
+      originLat: 31.5204,
+      originLng: 74.3587,
+      destinationLat: 31.4697,
+      destinationLng: 74.2728,
+      geometryJson: '{"type":"LineString","coordinates":[[74.2728,31.4697]]}',
+      distanceMeters: 7130.0,
+      durationSeconds: 792.0,
+      routerOrigin: 'OFFLINE',
+      fix: startFix,
+      oldValue: 'Liberty Market, Lahore',
+      newValue: 'Packages Mall, Lahore',
+    );
+    expect(r2.versionNo, 2);
+
+    final details = await repository.getTripDetails(trip.tripId);
+    expect(details!.trip.currentRouteVersion, 2);
+    expect(details.routes.length, 2);
+    expect(details.routes[0].versionNo, 1);
+    expect(details.routes[1].versionNo, 2);
+
+    final eventTypes = details.events.map((e) => e.eventType).toList();
+    expect(
+      eventTypes,
+      containsAllInOrder([
+        TripEventType.tripStarted,
+        TripEventType.routeRecalculated,
+        TripEventType.destinationChanged,
+        TripEventType.routeDeviation,
+        TripEventType.routeRecalculated,
+      ]),
+    );
+    final destEvent = details.events
+        .firstWhere((e) => e.eventType == TripEventType.destinationChanged);
+    expect(destEvent.oldValue, 'Liberty Market, Lahore');
+    expect(destEvent.newValue, 'Packages Mall, Lahore');
+    expect(destEvent.routeVersionBefore, 1);
+    expect(destEvent.routeVersionAfter, 2);
+  });
+
+  test(
+      'survives DB close and reopen (simulated force-stop/reboot) and reconciles interrupted open trip',
+      () async {
+    final t0 = DateTime.utc(2026, 12, 7, 12, 0, 0);
+    final tLast = DateTime.utc(2026, 12, 7, 12, 5, 30);
+
+    final trip = await repository.createTripAndStartEvent(
+      ownerUserId: 'user-uuid-003',
+      startedAtUtc: t0,
+      initialFix: LocationFix(
+        latitude: 31.5851,
+        longitude: 74.3488,
+        accuracyMeters: 10.0,
+        timestamp: t0,
+      ),
+    );
+    await repository.appendTrackPoint(
+      tripId: trip.tripId,
+      fix: LocationFix(
+        latitude: 31.5860,
+        longitude: 74.3490,
+        accuracyMeters: 12.0,
+        timestamp: tLast,
+      ),
+    );
+    await repository.appendTripEvent(
+      tripId: trip.tripId,
+      ownerUserId: 'user-uuid-003',
+      eventType: TripEventType.networkLost,
+      occurredAtUtc: t0.add(const Duration(minutes: 2)),
+    );
+
+    final pendingBeforeRestart = await repository.countPendingOutbox();
+    expect(pendingBeforeRestart, 4);
+
+    // Simulate process death or phone reboot by closing and reopening DB handle.
+    await trackingDb.close();
+
+    final reopenedDb = RahbarTrackingDatabase(
+      databaseFactoryOverride: databaseFactoryFfi,
+      databasePathOverride: dbPath,
+    );
+    final reopenedRepo = SqliteTrackingRepository(database: reopenedDb);
+    try {
+      expect(await reopenedRepo.countPendingOutbox(), pendingBeforeRestart);
+
+      // Should do nothing while service is still alive
+      final runningCheck = await reopenedRepo.reconcileInterruptedTrips(
+        isLocationServiceRunning: true,
+      );
+      expect(runningCheck, isEmpty);
+
+      // When service is dead on restart/reboot, mark open trip needs_attention cleanly
+      final reconciled = await reopenedRepo.reconcileInterruptedTrips(
+        isLocationServiceRunning: false,
+      );
+      expect(reconciled.length, 1);
+      expect(reconciled.first.tripId, trip.tripId);
+      expect(reconciled.first.status, TripStatus.needsAttention);
+      expect(reconciled.first.endedAtUtc, tLast);
+
+      final details = await reopenedRepo.getTripDetails(trip.tripId);
+      expect(details!.pointCount, 1);
+      expect(details.eventCount, 2);
+      expect(await reopenedRepo.countPendingOutbox(), pendingBeforeRestart + 1);
+    } finally {
+      await reopenedDb.close();
+    }
+  });
+}
