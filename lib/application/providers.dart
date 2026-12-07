@@ -11,7 +11,7 @@ import '../domain/services/connectivity_service.dart';
 
 import '../data/mocks/mock_emergency_repository.dart';
 import '../data/mocks/mock_evidence_service.dart';
-import '../data/mocks/mock_location_service.dart';
+import '../data/services/android_location_service_impl.dart';
 import '../data/mocks/mock_notification_service.dart';
 import '../data/mocks/mock_platform_trigger_service.dart';
 import '../data/mocks/mock_storage_service.dart';
@@ -41,7 +41,9 @@ final fakeCallRepositoryProvider = Provider<FakeCallRepository>((ref) {
 });
 // Services
 final locationServiceProvider = Provider<LocationService>((ref) {
-  return MockLocationService();
+  final service = AndroidLocationServiceImpl();
+  ref.onDispose(service.dispose);
+  return service;
 });
 
 final evidenceServiceProvider = Provider<EvidenceService>((ref) {

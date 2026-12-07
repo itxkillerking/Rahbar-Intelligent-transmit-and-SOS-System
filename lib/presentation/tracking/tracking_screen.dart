@@ -1,16 +1,25 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mapbox_maps_flutter/mapbox_maps_flutter.dart';
 
 import '../../application/emergency_controller.dart';
+import '../../application/locale_controller.dart';
+import '../../application/navigation_controller.dart';
 import '../../application/offline_map_controller.dart';
 import '../../application/telemetry_controller.dart';
+import '../../core/theme/app_theme.dart';
 import '../../domain/models/emergency_status.dart';
+import '../../domain/models/location_fix.dart';
 import '../../domain/models/offline_map_package.dart';
-import 'package:rahbar/core/theme/app_theme.dart';
-import 'package:rahbar/presentation/shared/components/premium_header.dart';
-import 'package:rahbar/presentation/shared/widgets/status_chip.dart';
-import 'package:rahbar/application/locale_controller.dart';
+import '../shared/components/premium_header.dart';
+import '../shared/widgets/status_chip.dart';
 import 'offline_maps_screen.dart';
+
+const String _mapboxAccessToken = String.fromEnvironment('ACCESS_TOKEN');
 
 class TrackingScreen extends ConsumerStatefulWidget {
   const TrackingScreen({super.key});
@@ -19,15 +28,179 @@ class TrackingScreen extends ConsumerStatefulWidget {
   ConsumerState<TrackingScreen> createState() => _TrackingScreenState();
 }
 
-class _TrackingScreenState extends ConsumerState<TrackingScreen> {
+class _TrackingScreenState extends ConsumerState<TrackingScreen>
+    with WidgetsBindingObserver {
+  MapboxMap? _mapboxMap;
+  CircleAnnotationManager? _puckManager;
+  CircleAnnotation? _puckAnnotation;
+  StreamSubscription<MapContentGestureContext>? _panGestureSub;
+  StreamSubscription<MapContentGestureContext>? _zoomGestureSub;
+  bool _isUpdatingPuck = false;
+  String? _mapErrorNotice;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(offlineMapControllerProvider.notifier).ensureInitialized();
+      ref
+          .read(telemetryControllerProvider.notifier)
+          .refreshLocationReadiness(fetchSingleFix: true);
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      ref
+          .read(telemetryControllerProvider.notifier)
+          .refreshLocationReadiness(fetchSingleFix: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _panGestureSub?.cancel();
+    _zoomGestureSub?.cancel();
+    _puckAnnotation = null;
+    _puckManager = null;
+    _mapboxMap = null;
+    super.dispose();
+  }
+
+  Future<void> _onMapCreated(MapboxMap map) async {
+    _mapboxMap = map;
+    _panGestureSub?.cancel();
+    _zoomGestureSub?.cancel();
+
+    _panGestureSub = map.gestures.pan.gestureEvents.listen((_) {
       if (mounted) {
-        ref.read(offlineMapControllerProvider.notifier).ensureInitialized();
+        ref
+            .read(telemetryControllerProvider.notifier)
+            .pauseCameraAutoFollow();
       }
     });
+    _zoomGestureSub = map.gestures.zoom.gestureEvents.listen((_) {
+      if (mounted) {
+        ref
+            .read(telemetryControllerProvider.notifier)
+            .pauseCameraAutoFollow();
+      }
+    });
+
+    final telemetryState = ref.read(telemetryControllerProvider);
+    final emergencyState = ref.read(emergencyControllerProvider);
+    final isSosActive = emergencyState.activeEmergency != null &&
+        emergencyState.activeEmergency!.status != EmergencyStatus.resolved;
+
+    await _syncMapToState(
+      telemetryState,
+      isSosActive: isSosActive,
+      forceCameraMove: true,
+    );
+  }
+
+  void _handleMapLoadError(MapLoadingErrorEventData error) {
+    final lower = error.message.toLowerCase();
+    if (lower.contains('online connectivity is disabled')) {
+      return;
+    }
+    final isOffline =
+        ref.read(telemetryControllerProvider).networkStatus ==
+            NetworkStatus.offline;
+    if (isOffline &&
+        (lower.contains('unable to resolve host') ||
+            lower.contains('failed to connect') ||
+            lower.contains('network') ||
+            lower.contains('timeout') ||
+            lower.contains('socket'))) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _mapErrorNotice = error.message;
+    });
+  }
+
+  Future<void> _syncMapToState(
+    TelemetryState telemetryState, {
+    required bool isSosActive,
+    bool forceCameraMove = false,
+  }) async {
+    final map = _mapboxMap;
+    if (map == null) return;
+
+    final fix = telemetryState.displayFix;
+    if (fix != null) {
+      await _updateLivePuck(
+        fix: fix,
+        isSosActive: isSosActive,
+        isWeakSignal: telemetryState.isWeakSignal,
+      );
+    }
+
+    if (telemetryState.isAutoFollowingCamera || forceCameraMove) {
+      try {
+        await map.setCamera(
+          CameraOptions(
+            center: Point(
+              coordinates: Position(
+                telemetryState.effectiveCameraLongitude,
+                telemetryState.effectiveCameraLatitude,
+              ),
+            ),
+            zoom: telemetryState.effectiveCameraZoom,
+          ),
+        );
+      } catch (e) {
+        debugPrint('Camera update skipped: $e');
+      }
+    }
+  }
+
+  Future<void> _updateLivePuck({
+    required LocationFix fix,
+    required bool isSosActive,
+    required bool isWeakSignal,
+  }) async {
+    final map = _mapboxMap;
+    if (map == null || _isUpdatingPuck) return;
+
+    _isUpdatingPuck = true;
+    try {
+      _puckManager ??=
+          await map.annotations.createCircleAnnotationManager();
+      final point = Point(coordinates: Position(fix.longitude, fix.latitude));
+      final fillColor = isSosActive
+          ? AppTheme.primaryColor.toARGB32()
+          : (isWeakSignal
+              ? AppTheme.warningColor.toARGB32()
+              : AppTheme.pakistanGreen.toARGB32());
+
+      if (_puckAnnotation == null) {
+        _puckAnnotation = await _puckManager!.create(
+          CircleAnnotationOptions(
+            geometry: point,
+            circleRadius: 8.5,
+            circleColor: fillColor,
+            circleStrokeColor: Colors.white.toARGB32(),
+            circleStrokeWidth: 2.5,
+          ),
+        );
+      } else {
+        _puckAnnotation!
+          ..geometry = point
+          ..circleColor = fillColor;
+        await _puckManager!.update(_puckAnnotation!);
+      }
+    } catch (e) {
+      debugPrint('Failed updating GPS puck: $e');
+    } finally {
+      _isUpdatingPuck = false;
+    }
   }
 
   @override
@@ -36,26 +209,126 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
     final telemetryState = ref.watch(telemetryControllerProvider);
     final offlineMapState = ref.watch(offlineMapControllerProvider);
     final isUrdu = ref.watch(localeProvider);
-    
+
     final isEmergencyActive = emergencyState.activeEmergency != null &&
         emergencyState.activeEmergency!.status != EmergencyStatus.resolved;
 
-    String networkText = 'Online - Synced';
-    Color networkColor = AppTheme.safeColor;
+    ref.listen<TelemetryState>(telemetryControllerProvider, (prev, next) {
+      final fixChanged = prev?.displayFix?.latitude != next.displayFix?.latitude ||
+          prev?.displayFix?.longitude != next.displayFix?.longitude ||
+          prev?.isWeakSignal != next.isWeakSignal;
+      final reengagedFollow =
+          !(prev?.isAutoFollowingCamera ?? true) && next.isAutoFollowingCamera;
 
-    if (telemetryState.networkStatus == NetworkStatus.offline) {
-      networkText = 'Cached Locally';
-      networkColor = AppTheme.errorColor;
-    } else if (telemetryState.networkStatus == NetworkStatus.reconnecting) {
-      networkText = 'Reconnecting...';
-      networkColor = AppTheme.warningColor;
-    } else if (telemetryState.networkStatus == NetworkStatus.syncing) {
-      networkText = 'Syncing Prototype Data...';
-      networkColor = AppTheme.primaryColor;
+      if (fixChanged || reengagedFollow) {
+        unawaited(
+          _syncMapToState(
+            next,
+            isSosActive: isEmergencyActive,
+            forceCameraMove: reengagedFollow,
+          ),
+        );
+      }
+    });
+
+    ref.listen<int>(appShellIndexProvider, (prev, next) {
+      if (next == 1 && prev != 1) {
+        final currentTelemetry = ref.read(telemetryControllerProvider);
+        unawaited(
+          _syncMapToState(
+            currentTelemetry,
+            isSosActive: isEmergencyActive,
+            forceCameraMove: currentTelemetry.isAutoFollowingCamera,
+          ),
+        );
+        unawaited(
+          ref
+              .read(telemetryControllerProvider.notifier)
+              .refreshLocationReadiness(fetchSingleFix: true),
+        );
+      }
+    });
+
+    final String networkValue;
+    final String networkSubtitle;
+    final Color networkColor;
+    switch (telemetryState.networkStatus) {
+      case NetworkStatus.offline:
+        networkValue = AppStrings.get(isUrdu, 'offline_saved_short');
+        if (telemetryState.isTrackingActive) {
+          networkSubtitle =
+              AppStrings.get(isUrdu, 'tracking_active_offline_saved');
+        } else if (telemetryState.isTrackingPaused) {
+          networkSubtitle = AppStrings.get(isUrdu, 'tracking_paused_offline');
+        } else {
+          networkSubtitle = AppStrings.get(isUrdu, 'offline_standby_subtitle');
+        }
+        networkColor = AppTheme.warningColor;
+        break;
+      case NetworkStatus.reconnecting:
+        networkValue = 'Reconnecting...';
+        networkSubtitle = 'Checking network connection';
+        networkColor = AppTheme.warningColor;
+        break;
+      case NetworkStatus.syncing:
+        networkValue = 'Online (Local)';
+        networkSubtitle = 'Prototype sync simulation';
+        networkColor = AppTheme.pakistanGreen;
+        break;
+      case NetworkStatus.online:
+        networkValue = AppStrings.get(isUrdu, 'online_local');
+        if (telemetryState.isTrackingActive) {
+          networkSubtitle =
+              AppStrings.get(isUrdu, 'tracking_active_online_local');
+        } else if (telemetryState.isTrackingPaused) {
+          networkSubtitle = AppStrings.get(isUrdu, 'tracking_paused_online');
+        } else {
+          networkSubtitle = AppStrings.get(isUrdu, 'online_standby_subtitle');
+        }
+        networkColor = AppTheme.safeColor;
+        break;
     }
-    
-    final lastUpdateTime = '${telemetryState.lastUpdate.hour.toString().padLeft(2, '0')}:${telemetryState.lastUpdate.minute.toString().padLeft(2, '0')}:${telemetryState.lastUpdate.second.toString().padLeft(2, '0')}';
-    final bottomPadding = MediaQuery.of(context).padding.bottom + 100.0;
+
+    final latestFix = telemetryState.latestFix;
+    final accurateFix = telemetryState.lastAccurateFix;
+    final lastUpdateTime = latestFix != null
+        ? _formatTime(telemetryState.lastUpdate)
+        : AppStrings.get(isUrdu, 'unavailable');
+    final locationDisplay = latestFix != null
+        ? telemetryState.currentLocation
+        : AppStrings.get(isUrdu, 'waiting_for_gps');
+
+    final speedValue = latestFix?.speedKmh != null
+        ? '${latestFix!.speedKmh!.toStringAsFixed(1)} km/h'
+        : '--';
+    final altitudeValue = latestFix?.altitudeMeters != null
+        ? '${latestFix!.altitudeMeters!.toStringAsFixed(0)} m'
+        : '--';
+    final accuracyValue = latestFix?.accuracyMeters != null
+        ? '${latestFix!.accuracyMeters!.toStringAsFixed(0)} m'
+        : '--';
+    final distanceMeters = telemetryState.sessionDistanceMeters;
+    final distanceValue = distanceMeters >= 1000
+        ? '${(distanceMeters / 1000).toStringAsFixed(2)} km'
+        : '${distanceMeters.toStringAsFixed(0)} m';
+
+    final String headerChipLabel;
+    final StatusChipType headerChipType;
+    if (isEmergencyActive) {
+      headerChipLabel = AppStrings.get(isUrdu, 'status_active');
+      headerChipType = StatusChipType.danger;
+    } else if (telemetryState.isTrackingActive) {
+      headerChipLabel = AppStrings.get(isUrdu, 'status_active');
+      headerChipType = StatusChipType.safe;
+    } else if (telemetryState.isTrackingPaused) {
+      headerChipLabel = AppStrings.get(isUrdu, 'status_paused');
+      headerChipType = StatusChipType.warning;
+    } else {
+      headerChipLabel = AppStrings.get(isUrdu, 'status_idle');
+      headerChipType = StatusChipType.neutral;
+    }
+
+    final bottomPadding = MediaQuery.viewPaddingOf(context).bottom + 124.0;
 
     return Scaffold(
       backgroundColor: AppTheme.backgroundColor,
@@ -67,68 +340,84 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
           children: [
             PremiumHeader(
               title: AppStrings.get(isUrdu, 'live_tracking'),
-              subtitle: 'Real-time telemetry and location',
+              subtitle: 'Real-time GPS telemetry and offline maps',
               showProfileMenu: true,
               trailing: StatusChip(
-                label: isEmergencyActive ? 'Active' : 'Standby',
-                type: isEmergencyActive ? StatusChipType.danger : StatusChipType.neutral,
-                isAnimated: isEmergencyActive,
+                label: headerChipLabel,
+                type: headerChipType,
+                isAnimated: isEmergencyActive || telemetryState.isTrackingActive,
               ),
             ),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppTheme.spacingMedium),
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppTheme.spacingMedium,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const SizedBox(height: AppTheme.spacingLarge),
-                  _buildMapMock(isEmergencyActive),
+                  _buildLiveMapCard(
+                    context: context,
+                    telemetryState: telemetryState,
+                    isEmergencyActive: isEmergencyActive,
+                    isUrdu: isUrdu,
+                  ),
+                  const SizedBox(height: AppTheme.spacingMedium),
+                  _buildTrackingControlsCard(
+                    telemetryState: telemetryState,
+                    accurateFix: accurateFix,
+                    isUrdu: isUrdu,
+                  ),
                   const SizedBox(height: AppTheme.spacingMedium),
                   _buildOfflineMapsCard(context, offlineMapState, isUrdu),
                   const SizedBox(height: AppTheme.spacingLarge),
-                  
-                  Text(AppStrings.get(isUrdu, 'live_telemetry'), style: AppTheme.titleStyle),
+                  Text(
+                    AppStrings.get(isUrdu, 'live_telemetry'),
+                    style: AppTheme.titleStyle,
+                  ),
                   const SizedBox(height: AppTheme.spacingMedium),
-                  
                   _buildTelemetryCard(
                     icon: Icons.location_on_rounded,
                     title: 'Current Location',
-                    value: telemetryState.currentLocation,
-                    subtitle: 'Last update: $lastUpdateTime',
+                    value: locationDisplay,
+                    subtitle: latestFix != null
+                        ? 'Last update: $lastUpdateTime (${latestFix.provider})'
+                        : 'Last update: $lastUpdateTime',
                     iconColor: AppTheme.accentBlue,
                   ),
                   const SizedBox(height: AppTheme.spacingMedium),
-                  
                   Row(
                     children: [
                       Expanded(
                         child: _buildTelemetryCard(
-                          icon: Icons.sync_rounded,
-                          title: 'Pending Sync',
-                          value: '${telemetryState.pendingSyncCount}',
-                          subtitle: 'Cached Records',
-                          valueColor: telemetryState.pendingSyncCount > 0 ? AppTheme.warningColor : AppTheme.textPrimary,
-                          iconColor: telemetryState.pendingSyncCount > 0 ? AppTheme.warningColor : AppTheme.textSecondary,
+                          icon: Icons.route_rounded,
+                          title: AppStrings.get(isUrdu, 'session_distance'),
+                          value: distanceValue,
+                          subtitle:
+                              '${AppStrings.get(isUrdu, 'fixes_recorded')}: ${telemetryState.fixesRecordedCount}',
+                          iconColor: AppTheme.pakistanGreen,
                         ),
                       ),
                       const SizedBox(width: AppTheme.spacingMedium),
                       Expanded(
                         child: _buildTelemetryCard(
-                          icon: Icons.battery_charging_full_rounded,
-                          title: 'Device',
-                          value: '78%',
-                          subtitle: 'Charging',
-                          iconColor: AppTheme.safeColor,
+                          icon: Icons.gps_fixed_rounded,
+                          title: AppStrings.get(isUrdu, 'tracking_state'),
+                          value: _sessionStatusLabel(telemetryState, isUrdu),
+                          subtitle: _precisionSubtitle(telemetryState, isUrdu),
+                          iconColor: telemetryState.isTrackingActive
+                              ? AppTheme.pakistanGreen
+                              : AppTheme.textSecondary,
                         ),
                       ),
                     ],
                   ),
                   const SizedBox(height: AppTheme.spacingMedium),
-                  
                   _buildTelemetryCard(
                     icon: Icons.security_rounded,
                     title: 'Network Status',
-                    value: networkText,
-                    subtitle: 'Prototype State',
+                    value: networkValue,
+                    subtitle: networkSubtitle,
                     valueColor: networkColor,
                     iconColor: networkColor,
                   ),
@@ -141,8 +430,10 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
                         child: _buildTelemetryCard(
                           icon: Icons.speed_rounded,
                           title: 'Speed',
-                          value: '0 km/h',
-                          subtitle: 'Live',
+                          value: speedValue,
+                          subtitle: latestFix?.speedKmh != null
+                              ? 'Live'
+                              : AppStrings.get(isUrdu, 'unavailable'),
                           iconColor: AppTheme.accentBlue,
                         ),
                       ),
@@ -151,8 +442,10 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
                         child: _buildTelemetryCard(
                           icon: Icons.terrain_rounded,
                           title: 'Altitude',
-                          value: '540 m',
-                          subtitle: 'Live',
+                          value: altitudeValue,
+                          subtitle: latestFix?.altitudeMeters != null
+                              ? 'Live'
+                              : AppStrings.get(isUrdu, 'unavailable'),
                           iconColor: AppTheme.accentBlue,
                         ),
                       ),
@@ -161,9 +454,20 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
                         child: _buildTelemetryCard(
                           icon: Icons.satellite_alt_rounded,
                           title: 'GPS',
-                          value: '10 m',
-                          subtitle: 'Accuracy',
-                          iconColor: AppTheme.safeColor,
+                          value: accuracyValue,
+                          subtitle: latestFix?.accuracyMeters == null
+                              ? AppStrings.get(isUrdu, 'unavailable')
+                              : (telemetryState.isWeakSignal
+                                  ? AppStrings.get(isUrdu, 'weak_signal_badge')
+                                  : 'Accuracy'),
+                          valueColor: telemetryState.isWeakSignal
+                              ? AppTheme.warningColor
+                              : AppTheme.textPrimary,
+                          iconColor: telemetryState.isWeakSignal
+                              ? AppTheme.warningColor
+                              : (latestFix != null
+                                  ? AppTheme.safeColor
+                                  : AppTheme.textSecondary),
                         ),
                       ),
                     ],
@@ -175,6 +479,451 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
         ),
       ),
     );
+  }
+
+  Widget _buildLiveMapCard({
+    required BuildContext context,
+    required TelemetryState telemetryState,
+    required bool isEmergencyActive,
+    required bool isUrdu,
+  }) {
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final mapHeight = (screenHeight * 0.36).clamp(260.0, 320.0);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return Container(
+          height: mapHeight,
+          width: constraints.maxWidth,
+          decoration: BoxDecoration(
+            color: AppTheme.surfaceColor,
+            borderRadius: BorderRadius.circular(AppTheme.cornerRadiusLg),
+            boxShadow: AppTheme.premiumShadow,
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(AppTheme.cornerRadiusLg),
+            child: Stack(
+              children: [
+                if (_mapboxAccessToken.isNotEmpty)
+                  MapWidget(
+                    key: const ValueKey('tracking_live_mapbox_map'),
+                    styleUri: MapboxStyles.STANDARD,
+                    viewport: CameraViewportState(
+                      center: Point(
+                        coordinates: Position(
+                          telemetryState.effectiveCameraLongitude,
+                          telemetryState.effectiveCameraLatitude,
+                        ),
+                      ),
+                      zoom: telemetryState.effectiveCameraZoom,
+                    ),
+                    gestureRecognizers:
+                        <Factory<OneSequenceGestureRecognizer>>{
+                      Factory<OneSequenceGestureRecognizer>(
+                        () => EagerGestureRecognizer(),
+                      ),
+                    },
+                    onMapCreated: _onMapCreated,
+                    onMapLoadErrorListener: _handleMapLoadError,
+                  )
+                else
+                  _buildMissingTokenFallback(isUrdu),
+                Positioned(
+                  top: 44,
+                  left: 12,
+                  right: 64,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppTheme.surfaceColor.withValues(alpha: 0.92),
+                        borderRadius: BorderRadius.circular(
+                          AppTheme.cornerRadiusPill,
+                        ),
+                        boxShadow: AppTheme.premiumShadow,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            telemetryState.usesPakistanFallback
+                                ? Icons.public_rounded
+                                : Icons.my_location_rounded,
+                            size: 14,
+                            color: isEmergencyActive
+                                ? AppTheme.primaryColor
+                                : AppTheme.pakistanGreen,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              telemetryState.usesPakistanFallback
+                                  ? AppStrings.get(
+                                      isUrdu,
+                                      'pakistan_overview_hint',
+                                    )
+                                  : (telemetryState.isAutoFollowingCamera
+                                      ? AppStrings.get(
+                                          isUrdu,
+                                          'following_live_gps',
+                                        )
+                                      : telemetryState.currentLocation),
+                              style: AppTheme.captionStyle.copyWith(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.textPrimary,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                if (_mapboxAccessToken.isNotEmpty)
+                  Positioned(
+                    right: 12,
+                    bottom: 12,
+                    child: Material(
+                      color: AppTheme.surfaceColor,
+                      shape: const CircleBorder(),
+                      elevation: 3,
+                      child: IconButton(
+                        tooltip: AppStrings.get(isUrdu, 'recenter'),
+                        icon: Icon(
+                          telemetryState.isAutoFollowingCamera
+                              ? Icons.gps_fixed_rounded
+                              : Icons.my_location_rounded,
+                          color: telemetryState.isAutoFollowingCamera
+                              ? AppTheme.pakistanGreen
+                              : AppTheme.accentBlue,
+                        ),
+                        onPressed: () async {
+                          final notifier =
+                              ref.read(telemetryControllerProvider.notifier);
+                          notifier.recenterCamera();
+                          await _syncMapToState(
+                            ref.read(telemetryControllerProvider),
+                            isSosActive: isEmergencyActive,
+                            forceCameraMove: true,
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                if (_mapErrorNotice != null)
+                  Positioned(
+                    left: 12,
+                    bottom: 12,
+                    right: 68,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppTheme.warningColor.withValues(alpha: 0.92),
+                        borderRadius: BorderRadius.circular(
+                          AppTheme.cornerRadiusSm,
+                        ),
+                      ),
+                      child: Text(
+                        _mapErrorNotice!,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildMissingTokenFallback(bool isUrdu) {
+    return Container(
+      color: AppTheme.surfaceColor,
+      padding: const EdgeInsets.all(AppTheme.spacingLarge),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.map_outlined,
+              size: 40,
+              color: AppTheme.pakistanGreen,
+            ),
+            const SizedBox(height: AppTheme.spacingSmall),
+            Text(
+              AppStrings.get(isUrdu, 'mapbox_token_missing'),
+              style: AppTheme.captionStyle.copyWith(
+                fontWeight: FontWeight.w600,
+                color: AppTheme.textPrimary,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTrackingControlsCard({
+    required TelemetryState telemetryState,
+    required LocationFix? accurateFix,
+    required bool isUrdu,
+  }) {
+    final notifier = ref.read(telemetryControllerProvider.notifier);
+    final status = telemetryState.trackingStatus;
+
+    final Color bannerColor;
+    final IconData bannerIcon;
+    final String statusText;
+    Widget? readinessAction;
+
+    switch (status) {
+      case TrackingSessionStatus.permissionRequired:
+        bannerColor = AppTheme.warningColor;
+        bannerIcon = Icons.location_off_rounded;
+        statusText = AppStrings.get(isUrdu, 'tracking_allow_location');
+        final isPermanent = telemetryState.readiness.permissionState ==
+            LocationPermissionState.permanentlyDenied;
+        readinessAction = OutlinedButton.icon(
+          onPressed: () {
+            if (isPermanent) {
+              notifier.openPermissionSettings();
+            } else {
+              notifier.requestLocationPermission();
+            }
+          },
+          icon: Icon(
+            isPermanent ? Icons.settings_rounded : Icons.location_on_rounded,
+            size: 16,
+          ),
+          label: Text(
+            AppStrings.get(
+              isUrdu,
+              isPermanent ? 'open_settings' : 'allow_location',
+            ),
+          ),
+        );
+        break;
+      case TrackingSessionStatus.approximateOnly:
+        bannerColor = AppTheme.warningColor;
+        bannerIcon = Icons.gps_not_fixed_rounded;
+        statusText = AppStrings.get(isUrdu, 'tracking_approximate_only');
+        readinessAction = OutlinedButton.icon(
+          onPressed: notifier.openPermissionSettings,
+          icon: const Icon(Icons.settings_rounded, size: 16),
+          label: Text(AppStrings.get(isUrdu, 'open_settings')),
+        );
+        break;
+      case TrackingSessionStatus.locationDisabled:
+        bannerColor = AppTheme.warningColor;
+        bannerIcon = Icons.location_disabled_rounded;
+        statusText = AppStrings.get(isUrdu, 'tracking_location_disabled');
+        readinessAction = OutlinedButton.icon(
+          onPressed: notifier.openDeviceLocationSettings,
+          icon: const Icon(Icons.settings_rounded, size: 16),
+          label: Text(AppStrings.get(isUrdu, 'turn_on_gps')),
+        );
+        break;
+      case TrackingSessionStatus.active:
+        bannerColor = AppTheme.pakistanGreen;
+        bannerIcon = Icons.radar_rounded;
+        statusText = telemetryState.networkStatus == NetworkStatus.offline
+            ? AppStrings.get(isUrdu, 'tracking_active_offline_saved')
+            : AppStrings.get(isUrdu, 'tracking_active_online_local');
+        break;
+      case TrackingSessionStatus.paused:
+        bannerColor = AppTheme.warningColor;
+        bannerIcon = Icons.pause_circle_filled_rounded;
+        statusText = AppStrings.get(isUrdu, 'tracking_paused_notice');
+        break;
+      case TrackingSessionStatus.error:
+      case TrackingSessionStatus.idle:
+        bannerColor = AppTheme.textSecondary;
+        bannerIcon = Icons.play_circle_outline_rounded;
+        statusText = AppStrings.get(isUrdu, 'tracking_idle_notice');
+        break;
+    }
+
+    final accurateTimeStr = accurateFix != null
+        ? _formatTime(accurateFix.timestamp)
+        : AppStrings.get(isUrdu, 'unavailable');
+
+    return Container(
+      padding: const EdgeInsets.all(AppTheme.spacingMedium),
+      decoration: BoxDecoration(
+        color: AppTheme.surfaceColor,
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+        boxShadow: AppTheme.premiumShadow,
+        border: Border.all(color: bannerColor.withValues(alpha: 0.25)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: bannerColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+                ),
+                child: Icon(bannerIcon, color: bannerColor, size: 20),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  statusText,
+                  style: AppTheme.captionStyle.copyWith(
+                    color: AppTheme.textPrimary,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (telemetryState.isTrackingActive &&
+              telemetryState.isWeakSignal) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppTheme.warningColor.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.warning_amber_rounded,
+                    color: AppTheme.warningColor,
+                    size: 16,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '${AppStrings.get(isUrdu, 'tracking_weak_gps')} $accurateTimeStr.',
+                      style: AppTheme.captionStyle.copyWith(
+                        color: AppTheme.textPrimary,
+                        fontWeight: FontWeight.w500,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (readinessAction != null) ...[
+            const SizedBox(height: 10),
+            Align(alignment: Alignment.centerLeft, child: readinessAction),
+          ],
+          const SizedBox(height: 12),
+          if (telemetryState.isTrackingActive)
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: notifier.pauseTracking,
+                    icon: const Icon(Icons.pause_rounded, size: 18),
+                    label: Text(AppStrings.get(isUrdu, 'pause')),
+                  ),
+                ),
+                const SizedBox(width: AppTheme.spacingSmall),
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: notifier.stopTracking,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.textPrimary,
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: const Icon(Icons.stop_rounded, size: 18),
+                    label: Text(AppStrings.get(isUrdu, 'stop')),
+                  ),
+                ),
+              ],
+            )
+          else if (telemetryState.isTrackingPaused)
+            Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: notifier.resumeTracking,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.pakistanGreen,
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                    label: Text(AppStrings.get(isUrdu, 'resume')),
+                  ),
+                ),
+                const SizedBox(width: AppTheme.spacingSmall),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: notifier.stopTracking,
+                    icon: const Icon(Icons.stop_rounded, size: 18),
+                    label: Text(AppStrings.get(isUrdu, 'stop')),
+                  ),
+                ),
+              ],
+            )
+          else
+            ElevatedButton.icon(
+              onPressed: notifier.startTracking,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppTheme.pakistanGreen,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 12),
+              ),
+              icon: const Icon(Icons.play_arrow_rounded, size: 20),
+              label: Text(AppStrings.get(isUrdu, 'start_trip')),
+            ),
+        ],
+      ),
+    );
+  }
+
+  String _sessionStatusLabel(TelemetryState telemetryState, bool isUrdu) {
+    if (telemetryState.isTrackingActive) {
+      return AppStrings.get(isUrdu, 'status_active');
+    }
+    if (telemetryState.isTrackingPaused) {
+      return AppStrings.get(isUrdu, 'status_paused');
+    }
+    return AppStrings.get(isUrdu, 'status_idle');
+  }
+
+  String _precisionSubtitle(TelemetryState telemetryState, bool isUrdu) {
+    switch (telemetryState.readiness.permissionState) {
+      case LocationPermissionState.grantedFine:
+        return AppStrings.get(isUrdu, 'fine_badge');
+      case LocationPermissionState.grantedApproximate:
+        return AppStrings.get(isUrdu, 'approximate_badge');
+      case LocationPermissionState.denied:
+      case LocationPermissionState.permanentlyDenied:
+        return AppStrings.get(isUrdu, 'unavailable');
+    }
+  }
+
+  String _formatTime(DateTime dt) {
+    return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
   }
 
   Widget _buildOfflineMapsCard(
@@ -284,71 +1033,6 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
     );
   }
 
-  Widget _buildMapMock(bool isActive) {
-    return Container(
-      height: 280,
-      decoration: BoxDecoration(
-        color: AppTheme.surfaceColor,
-        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusLg),
-        boxShadow: AppTheme.premiumShadow,
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusLg),
-        child: Stack(
-          children: [
-            // Grid pattern representing map tiles
-            GridPaper(
-              color: AppTheme.secondaryColor.withValues(alpha: 0.05),
-              divisions: 2,
-              subdivisions: 2,
-              child: const SizedBox(width: double.infinity, height: double.infinity),
-            ),
-            // User Location Marker
-            Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(AppTheme.spacingLarge),
-                    decoration: BoxDecoration(
-                      color: (isActive ? AppTheme.primaryColor : AppTheme.safeColor).withValues(alpha: 0.1),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Container(
-                      padding: const EdgeInsets.all(AppTheme.spacingMedium),
-                      decoration: BoxDecoration(
-                        color: (isActive ? AppTheme.primaryColor : AppTheme.safeColor).withValues(alpha: 0.2),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        Icons.my_location_rounded,
-                        color: isActive ? AppTheme.primaryColor : AppTheme.safeColor,
-                        size: 32,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: AppTheme.surfaceColor,
-                      borderRadius: BorderRadius.circular(AppTheme.cornerRadiusPill),
-                      boxShadow: AppTheme.premiumShadow,
-                    ),
-                    child: Text(
-                      isActive ? 'Tracking Active' : 'Last Known Location',
-                      style: AppTheme.captionStyle.copyWith(fontWeight: FontWeight.bold, color: AppTheme.textPrimary),
-                    ),
-                  )
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildTelemetryCard({
     required IconData icon,
     required String title,
@@ -380,9 +1064,12 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
               const SizedBox(width: AppTheme.spacingSmall),
               Expanded(
                 child: Text(
-                  title, 
-                  style: AppTheme.captionStyle.copyWith(fontWeight: FontWeight.w600),
-                  maxLines: 1,
+                  title,
+                  style: AppTheme.captionStyle.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 2,
+                  softWrap: true,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -390,14 +1077,17 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen> {
           ),
           const SizedBox(height: AppTheme.spacingMedium),
           Text(
-            value, 
-            style: AppTheme.titleStyle.copyWith(color: valueColor ?? AppTheme.textPrimary, fontSize: 16),
+            value,
+            style: AppTheme.titleStyle.copyWith(
+              color: valueColor ?? AppTheme.textPrimary,
+              fontSize: 16,
+            ),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: 2),
           Text(
-            subtitle, 
+            subtitle,
             style: AppTheme.captionStyle.copyWith(fontSize: 11),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,

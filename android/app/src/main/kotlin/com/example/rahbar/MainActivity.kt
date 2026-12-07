@@ -19,6 +19,10 @@ class MainActivity : FlutterActivity() {
             applicationContext,
             flutterEngine.dartExecutor.binaryMessenger
         )
+        RahbarLocationChannel.registerWith(
+            applicationContext,
+            flutterEngine.dartExecutor.binaryMessenger
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
