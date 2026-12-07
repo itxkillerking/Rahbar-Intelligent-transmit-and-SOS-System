@@ -1082,19 +1082,8 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
     final isSyncing = telemetryState.isSyncing;
     final notifier = ref.read(telemetryControllerProvider.notifier);
 
-    final String pendingText;
-    if (isSyncing) {
-      pendingText = AppStrings.get(isUrdu, 'syncing_now');
-    } else if (pending == 1) {
-      pendingText = AppStrings.get(isUrdu, 'records_waiting_sync_one');
-    } else if (pending > 1) {
-      pendingText =
-          '$pending ${AppStrings.get(isUrdu, 'records_waiting_sync_many')}';
-    } else if (trips.isNotEmpty) {
-      pendingText = AppStrings.get(isUrdu, 'all_records_synced');
-    } else {
-      pendingText = AppStrings.get(isUrdu, 'no_pending_outbox');
-    }
+    final String pendingText =
+        _formatPendingStatusText(telemetryState, isUrdu);
 
     final String? syncHintText = switch (telemetryState.syncRunStatus) {
       SyncRunStatus.deferredOffline =>
@@ -1225,10 +1214,20 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                         unawaited(notifier.refreshPersistenceSummary());
                         _showTripHistoryModal(context, isUrdu);
                       },
-                      icon: const Icon(Icons.timeline_rounded, size: 18),
-                      label: Text(
-                        '${AppStrings.get(isUrdu, 'view_history')} (${trips.length})',
-                        overflow: TextOverflow.ellipsis,
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 10,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: const Icon(Icons.timeline_rounded, size: 17),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '${AppStrings.get(isUrdu, 'view_history')} (${trips.length})',
+                          maxLines: 1,
+                        ),
                       ),
                     ),
                   ),
@@ -1239,6 +1238,11 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppTheme.pakistanGreen,
                         foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 10,
+                        ),
+                        visualDensity: VisualDensity.compact,
                       ),
                       icon: isSyncing
                           ? const SizedBox(
@@ -1249,12 +1253,15 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                                 color: Colors.white,
                               ),
                             )
-                          : const Icon(Icons.cloud_upload_rounded, size: 18),
-                      label: Text(
-                        isSyncing
-                            ? AppStrings.get(isUrdu, 'syncing_now')
-                            : AppStrings.get(isUrdu, 'sync_now'),
-                        overflow: TextOverflow.ellipsis,
+                          : const Icon(Icons.cloud_upload_rounded, size: 17),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          isSyncing
+                              ? AppStrings.get(isUrdu, 'syncing_now')
+                              : AppStrings.get(isUrdu, 'sync_now'),
+                          maxLines: 1,
+                        ),
                       ),
                     ),
                   ),
@@ -1327,19 +1334,13 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    state.isSyncing
-                                        ? AppStrings.get(isUrdu, 'syncing_now')
-                                        : (state.pendingOutboxCount == 0 &&
-                                                trips.isNotEmpty
-                                            ? AppStrings.get(
-                                                isUrdu,
-                                                'all_records_synced',
-                                              )
-                                            : '${state.pendingOutboxCount} ${AppStrings.get(isUrdu, 'pending_outbox')}'),
+                                    _formatPendingStatusText(state, isUrdu),
                                     style: AppTheme.captionStyle.copyWith(
-                                      color: state.pendingOutboxCount > 0
-                                          ? AppTheme.warningColor
-                                          : AppTheme.pakistanGreen,
+                                      color: state.isSyncing
+                                          ? AppTheme.accentBlue
+                                          : (state.pendingOutboxCount > 0
+                                              ? AppTheme.warningColor
+                                              : AppTheme.pakistanGreen),
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
@@ -1417,13 +1418,16 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
       TripStatus.cancelled || TripStatus.planned => AppTheme.textSecondary,
     };
 
-    return Container(
-      decoration: BoxDecoration(
-        color: AppTheme.backgroundColor,
+    return Material(
+      color: AppTheme.backgroundColor,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
-        border: Border.all(color: statusColor.withValues(alpha: 0.25)),
+        side: BorderSide(color: statusColor.withValues(alpha: 0.25)),
       ),
-      child: ExpansionTile(
+      clipBehavior: Clip.antiAlias,
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
         tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
         onExpansionChanged: (expanded) {
@@ -1472,15 +1476,12 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                 final resolvedText = event.placeLabel ??
                     ephemeral?.displayLabel ??
                     AppStrings.get(isUrdu, 'place_name_unavailable');
-                final effectiveSource = event.placeLabel != null
-                    ? PlaceLabelSource.fromDbValue(event.labelSource)
-                    : (ephemeral?.source ?? PlaceLabelSource.unresolved);
                 final coordsHint =
                     (event.latitude != null && event.longitude != null)
                         ? '${event.latitude!.abs().toStringAsFixed(4)}° ${event.latitude! >= 0 ? 'N' : 'S'}, ${event.longitude!.abs().toStringAsFixed(4)}° ${event.longitude! >= 0 ? 'E' : 'W'} • '
                         : '';
                 return Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.only(bottom: 8),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -1497,21 +1498,30 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              '${event.eventType.dbValue} (${event.syncStatus.dbValue})',
-                              style: AppTheme.captionStyle.copyWith(
-                                fontWeight: FontWeight.w600,
-                                color: AppTheme.textPrimary,
-                                fontSize: 12,
-                              ),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    resolvedText,
+                                    style: AppTheme.captionStyle.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                      color: AppTheme.textPrimary,
+                                      fontSize: 12.5,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  '${event.eventType.dbValue} • ${event.syncStatus.dbValue}',
+                                  style: AppTheme.captionStyle.copyWith(
+                                    fontSize: 10,
+                                    color: AppTheme.textSecondary,
+                                  ),
+                                ),
+                              ],
                             ),
-                            Text(
-                              '$resolvedText • ${_labelSourceBadge(effectiveSource, isUrdu)}',
-                              style: AppTheme.captionStyle.copyWith(
-                                color: AppTheme.textPrimary,
-                                fontSize: 11,
-                              ),
-                            ),
+                            const SizedBox(height: 1),
                             Text(
                               '$coordsHint${_formatDateTime(event.occurredAtUtc.toLocal())}',
                               style: AppTheme.captionStyle.copyWith(
@@ -1528,7 +1538,26 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
             ),
         ],
       ),
+    ),
     );
+  }
+
+  String _formatPendingStatusText(TelemetryState telemetryState, bool isUrdu) {
+    final pending = telemetryState.pendingOutboxCount;
+    final trips = telemetryState.tripHistory;
+    if (telemetryState.isSyncing) {
+      return AppStrings.get(isUrdu, 'syncing_now');
+    }
+    if (pending == 1) {
+      return AppStrings.get(isUrdu, 'records_waiting_sync_one');
+    }
+    if (pending > 1) {
+      return '$pending ${AppStrings.get(isUrdu, 'records_waiting_sync_many')}';
+    }
+    if (trips.isNotEmpty) {
+      return AppStrings.get(isUrdu, 'all_records_synced');
+    }
+    return AppStrings.get(isUrdu, 'no_pending_outbox');
   }
 
   String _labelSourceBadge(PlaceLabelSource source, bool isUrdu) {

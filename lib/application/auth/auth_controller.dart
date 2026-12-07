@@ -67,12 +67,17 @@ class AuthController extends StateNotifier<AuthStateData> {
   bool _isProfileUpdating = false;
   int _sessionEpoch = 0;
 
-  AuthController({required this.repository, required this.storage})
-      : super(AuthStateData());
+  AuthController({
+    required this.repository,
+    required this.storage,
+    AuthStateData? initialState,
+  }) : super(initialState ?? AuthStateData());
 
   Future<void> checkSession() async {
     final epoch = _sessionEpoch;
-    state = state.copyWith(status: AuthState.checkingSession);
+    if (state.status == AuthState.checkingSession) {
+      state = state.copyWith(status: AuthState.checkingSession);
+    }
 
     String? refresh;
     try {
@@ -96,16 +101,19 @@ class AuthController extends StateNotifier<AuthStateData> {
       return;
     }
 
-    final cachedProfile = await storage.getCachedProfile();
+    final cachedProfile = state.profile ?? await storage.getCachedProfile();
     if (epoch != _sessionEpoch) return;
 
     if (cachedProfile != null) {
-      state = state.copyWith(
-        status: cachedProfile.profileCompleted
-            ? AuthState.authenticated
-            : AuthState.profileRequired,
-        profile: cachedProfile,
-      );
+      final hydratedStatus = cachedProfile.profileCompleted
+          ? AuthState.authenticated
+          : AuthState.profileRequired;
+      if (state.status != hydratedStatus || state.profile == null) {
+        state = state.copyWith(
+          status: hydratedStatus,
+          profile: cachedProfile,
+        );
+      }
     }
 
     try {

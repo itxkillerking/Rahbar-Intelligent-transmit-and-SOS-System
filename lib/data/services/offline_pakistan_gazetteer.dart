@@ -34,7 +34,8 @@ class OfflineGazetteerEntry {
 class OfflinePakistanGazetteer {
   static const String assetPath = 'assets/data/pakistan_places_offline.json';
   static const double maxLookupRadiusMeters = 15000.0;
-  static const double urbanSectionPriorityRadiusMeters = 3000.0;
+  static const double urbanSectionPriorityRadiusMeters = 5000.0;
+  static const double localPlacePriorityRadiusMeters = 5000.0;
   static const double parentCityMaxRadiusMeters = 40000.0;
   static const double _bucketDegrees = 0.2;
 
@@ -142,6 +143,9 @@ class OfflinePakistanGazetteer {
     OfflineGazetteerEntry? nearestUrban;
     double nearestUrbanMeters = double.infinity;
 
+    OfflineGazetteerEntry? nearestLocalPpl;
+    double nearestLocalPplMeters = double.infinity;
+
     for (int b = centerBucket - 1; b <= centerBucket + 1; b++) {
       final candidates = _latBuckets[b];
       if (candidates == null) continue;
@@ -169,10 +173,22 @@ class OfflinePakistanGazetteer {
           nearestUrbanMeters = meters;
           nearestUrban = candidate;
         }
+        if (!candidate.isUrbanSection &&
+            !candidate.isCitySeat &&
+            meters <= localPlacePriorityRadiusMeters &&
+            meters < nearestLocalPplMeters) {
+          nearestLocalPplMeters = meters;
+          nearestLocalPpl = candidate;
+        }
       }
     }
 
-    final chosen = nearestUrban ?? nearestAny;
+    // Prefer nearby PPLX urban neighborhood (<=5km), then local PPL (<=5km) over
+    // broad PPLC/PPLA/PPLA2 city-center markers so offline lookups stay specific.
+    final OfflineGazetteerEntry? chosen = nearestUrban ??
+        ((nearestAny != null && nearestAny.isCitySeat && nearestLocalPpl != null)
+            ? nearestLocalPpl
+            : nearestAny);
     if (chosen == null) {
       return const ResolvedPlaceLabel.unresolved();
     }

@@ -79,7 +79,15 @@ class MapboxReverseGeocodingService implements ReverseGeocodingService {
     required double latitude,
     required double longitude,
     bool preferUrdu = false,
+    bool offlineDatasetOnly = false,
   }) async {
+    if (offlineDatasetOnly) {
+      return _offlineGazetteer.lookupNearest(
+        latitude: latitude,
+        longitude: longitude,
+      );
+    }
+
     final key = _cacheKey(
       latitude: latitude,
       longitude: longitude,
@@ -163,6 +171,7 @@ class MapboxReverseGeocodingService implements ReverseGeocodingService {
       <String, String>{
         'longitude': longitude.toStringAsFixed(6),
         'latitude': latitude.toStringAsFixed(6),
+        'types': 'address,street,neighborhood,locality,place',
         'access_token': _accessToken,
         'language': preferUrdu ? 'ur,en' : 'en',
         'permanent': _permanentStorageEnabled ? 'true' : 'false',
@@ -192,40 +201,85 @@ class MapboxReverseGeocodingService implements ReverseGeocodingService {
     }
   }
 
+  static int _featureSpecificityRank(String? featureType) {
+    return switch (featureType) {
+      'address' => 5,
+      'street' => 4,
+      'neighborhood' => 3,
+      'locality' => 2,
+      'place' => 1,
+      _ => 0,
+    };
+  }
+
   ResolvedPlaceLabel _parseGeoJsonResponse(Map<String, dynamic> geojson) {
     final features = geojson['features'];
     if (features is! List || features.isEmpty) {
       return ResolvedPlaceLabel.unresolved(resolvedAtUtc: _clock().toUtc());
     }
 
-    final first = features.first;
-    if (first is! Map<String, dynamic>) {
+    Map<String, dynamic>? bestFeature;
+    int bestRank = -1;
+    for (final rawFeature in features) {
+      if (rawFeature is! Map<String, dynamic>) continue;
+      final rawProps = rawFeature['properties'];
+      if (rawProps is! Map<String, dynamic>) continue;
+      final rank = _featureSpecificityRank(
+        rawProps['feature_type']?.toString().trim(),
+      );
+      if (bestFeature == null || rank > bestRank) {
+        bestFeature = rawFeature;
+        bestRank = rank;
+      }
+    }
+
+    if (bestFeature == null) {
       return ResolvedPlaceLabel.unresolved(resolvedAtUtc: _clock().toUtc());
     }
 
-    final props = first['properties'];
-    if (props is! Map<String, dynamic>) {
-      return ResolvedPlaceLabel.unresolved(resolvedAtUtc: _clock().toUtc());
-    }
-
+    final props = bestFeature['properties'] as Map<String, dynamic>;
     final context = props['context'] is Map<String, dynamic>
         ? props['context'] as Map<String, dynamic>
         : const <String, dynamic>{};
 
+    final addressName = _extractContextName(context, 'address');
+    final street = _extractContextName(context, 'street');
     final neighborhood = _extractContextName(context, 'neighborhood');
     final locality = _extractContextName(context, 'locality');
     final city = _extractContextName(context, 'place');
     final region = _extractContextName(context, 'region');
     final country = _extractContextName(context, 'country');
-    final featureType = props['feature_type']?.toString();
+    final featureType = props['feature_type']?.toString().trim();
 
-    final primaryName = (props['name_preferred'] ?? props['name'])
+    final primaryRaw = (props['name_preferred'] ?? props['name'])
         ?.toString()
         .trim();
 
-    final chosenPlace = (primaryName != null && primaryName.isNotEmpty)
-        ? primaryName
-        : (neighborhood ?? locality ?? city ?? region);
+    final bool primaryIsBareHouseNumber =
+        primaryRaw != null && RegExp(r'^[0-9]+[A-Za-z-]?$').hasMatch(primaryRaw);
+
+    String? chosenPlace;
+    if (featureType == 'address' &&
+        primaryIsBareHouseNumber &&
+        street != null &&
+        street.isNotEmpty) {
+      chosenPlace = street;
+    } else if (primaryRaw != null && primaryRaw.isNotEmpty) {
+      chosenPlace = primaryRaw;
+    } else {
+      chosenPlace = street ?? addressName ?? neighborhood ?? locality ?? city ?? region;
+    }
+
+    // If Mapbox returned a broad city/place feature even though finer context exists,
+    // promote the finest street/neighborhood/locality name.
+    if (chosenPlace != null &&
+        (featureType == 'place' ||
+            (city != null && chosenPlace.toLowerCase() == city.toLowerCase()))) {
+      final finerContext = street ?? neighborhood ?? locality;
+      if (finerContext != null && finerContext.isNotEmpty) {
+        chosenPlace = finerContext;
+      }
+    }
 
     if (chosenPlace == null || chosenPlace.isEmpty) {
       return ResolvedPlaceLabel.unresolved(resolvedAtUtc: _clock().toUtc());
@@ -233,6 +287,7 @@ class MapboxReverseGeocodingService implements ReverseGeocodingService {
 
     final qualifier = _pickQualifier(
       chosenPlace: chosenPlace,
+      featureType: featureType,
       neighborhood: neighborhood,
       locality: locality,
       city: city,
@@ -271,12 +326,33 @@ class MapboxReverseGeocodingService implements ReverseGeocodingService {
 
   static String? _pickQualifier({
     required String chosenPlace,
+    String? featureType,
     String? neighborhood,
     String? locality,
     String? city,
     String? region,
   }) {
     final lowerChosen = chosenPlace.toLowerCase();
+    final isStreetOrAddress = featureType == 'address' || featureType == 'street';
+    final areaHint = (neighborhood != null &&
+            neighborhood.isNotEmpty &&
+            neighborhood.toLowerCase() != lowerChosen)
+        ? neighborhood
+        : ((locality != null &&
+                locality.isNotEmpty &&
+                locality.toLowerCase() != lowerChosen)
+            ? locality
+            : null);
+
+    if (isStreetOrAddress &&
+        areaHint != null &&
+        city != null &&
+        city.isNotEmpty &&
+        city.toLowerCase() != lowerChosen &&
+        city.toLowerCase() != areaHint.toLowerCase()) {
+      return '$areaHint, $city';
+    }
+
     for (final candidate in [city, locality, neighborhood, region]) {
       if (candidate != null &&
           candidate.isNotEmpty &&

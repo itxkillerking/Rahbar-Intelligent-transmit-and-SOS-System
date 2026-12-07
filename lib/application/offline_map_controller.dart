@@ -90,8 +90,11 @@ class OfflineMapController extends StateNotifier<OfflineMapState> {
   final OfflineMapRepository _repository;
   StreamSubscription<OfflineDownloadProgress>? _downloadSubscription;
   bool _initialized = false;
+  final bool _hasHydratedInitialState;
 
-  OfflineMapController(this._repository) : super(_initialState(_repository));
+  OfflineMapController(this._repository, {OfflineMapState? initialState})
+      : _hasHydratedInitialState = initialState != null,
+        super(initialState ?? _initialState(_repository));
 
   static OfflineMapState _initialState(OfflineMapRepository repository) {
     final specs = repository.getCatalogue();
@@ -115,11 +118,13 @@ class OfflineMapController extends StateNotifier<OfflineMapState> {
   Future<void> ensureInitialized() async {
     if (_initialized) return;
     _initialized = true;
-    await refresh();
+    await refresh(silent: _hasHydratedInitialState);
   }
 
-  Future<void> refresh() async {
-    state = state.copyWith(isLoading: true, clearError: true);
+  Future<void> refresh({bool silent = false}) async {
+    if (!silent) {
+      state = state.copyWith(isLoading: true, clearError: true);
+    }
     try {
       final results = await Future.wait<dynamic>(<Future<dynamic>>[
         _repository.loadAllPackageStates(),
@@ -135,7 +140,7 @@ class OfflineMapController extends StateNotifier<OfflineMapState> {
     } catch (e) {
       state = state.copyWith(
         isLoading: false,
-        errorMessage: 'Failed to inspect offline packages: $e',
+        errorMessage: silent ? null : 'Failed to inspect offline packages: $e',
       );
     }
   }

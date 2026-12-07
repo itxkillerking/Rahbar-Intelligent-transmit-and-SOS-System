@@ -4,8 +4,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class LocaleNotifier extends StateNotifier<bool> {
-  LocaleNotifier() : super(false) {
-    _loadLocale();
+  final SharedPreferences? _preloadedPrefs;
+
+  LocaleNotifier({bool? initialIsUrdu, SharedPreferences? preloadedPrefs})
+      : _preloadedPrefs = preloadedPrefs,
+        super(initialIsUrdu ?? preloadedPrefs?.getBool(_key) ?? false) {
+    if (initialIsUrdu == null && _preloadedPrefs == null) {
+      _loadLocale();
+    }
   }
 
   static const _key = 'rahbar_is_urdu';
@@ -18,7 +24,7 @@ class LocaleNotifier extends StateNotifier<bool> {
   void setUrdu(bool isUrdu) async {
     if (kDebugMode) debugPrint('LOCALE: ${state ? "ur" : "en"} → ${isUrdu ? "ur" : "en"}');
     state = isUrdu;
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = _preloadedPrefs ?? await SharedPreferences.getInstance();
     await prefs.setBool(_key, isUrdu);
   }
 }

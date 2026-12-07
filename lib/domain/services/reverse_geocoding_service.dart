@@ -7,6 +7,7 @@ abstract class ReverseGeocodingService {
     required double latitude,
     required double longitude,
     bool preferUrdu = false,
+    bool offlineDatasetOnly = false,
   });
 
   ResolvedPlaceLabel? getCachedLabel({

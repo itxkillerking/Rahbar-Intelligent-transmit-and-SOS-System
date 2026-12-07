@@ -42,6 +42,9 @@ typedef TrackingOwnerIdResolver = Future<String> Function();
 typedef ActiveOfflinePackageResolver = String? Function(LocationFix? fix);
 typedef OfflineAreaContextResolver = String? Function(LocationFix? fix);
 
+// Protection status persisted/hydrated across cold starts (service launched by MainActivity).
+final protectionActiveProvider = StateProvider<bool>((ref) => true);
+
 // Repositories
 final emergencyRepositoryProvider = Provider<EmergencyRepository>((ref) {
   return MockEmergencyRepository();

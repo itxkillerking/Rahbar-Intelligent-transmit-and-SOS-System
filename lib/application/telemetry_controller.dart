@@ -173,6 +173,8 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     TripEventType.tripStopped,
     TripEventType.tripCompleted,
     TripEventType.sosActivated,
+    TripEventType.networkLost,
+    TripEventType.networkRestored,
   };
 
   final Ref _ref;
@@ -193,7 +195,8 @@ class TelemetryController extends StateNotifier<TelemetryState> {
   late final ReverseGeocodingService _reverseGeocoding;
   late final SyncWorker _syncWorker;
 
-  TelemetryController(this._ref) : super(TelemetryState()) {
+  TelemetryController(this._ref, {TelemetryState? initialState})
+      : super(initialState ?? TelemetryState()) {
     _persistence = _ref.read(trackingPersistenceRepositoryProvider);
     _reverseGeocoding = _ref.read(reverseGeocodingServiceProvider);
     _syncWorker = _ref.read(syncWorkerProvider);
@@ -923,27 +926,35 @@ class TelemetryController extends StateNotifier<TelemetryState> {
 
     var resolvedCount = 0;
     for (final evt in summary.events) {
-      if (resolvedCount >= 6) break;
+      final isConnectivityOfflineEvent =
+          evt.eventType == TripEventType.networkLost ||
+          evt.eventType == TripEventType.networkRestored;
+      if (!isConnectivityOfflineEvent && resolvedCount >= 6) continue;
       if (!_keyGeocodeEventTypes.contains(evt.eventType)) continue;
       if (evt.latitude == null || evt.longitude == null) continue;
       if (evt.placeLabel != null &&
           evt.placeLabel!.isNotEmpty &&
-          evt.labelSource == PlaceLabelSource.permanentMapbox.dbValue) {
+          (evt.labelSource == PlaceLabelSource.permanentMapbox.dbValue ||
+              isConnectivityOfflineEvent)) {
         continue;
       }
-      if (evt.placeLabel != null &&
+      if (!isConnectivityOfflineEvent &&
+          evt.placeLabel != null &&
           evt.placeLabel!.isNotEmpty &&
           (!_reverseGeocoding.isPermanentStorageEnabled ||
               state.networkStatus == NetworkStatus.offline)) {
         continue;
       }
-      if (state.ephemeralEventLabels.containsKey(evt.eventId) &&
+      if (!isConnectivityOfflineEvent &&
+          state.ephemeralEventLabels.containsKey(evt.eventId) &&
           !_reverseGeocoding.isPermanentStorageEnabled) {
         continue;
       }
 
       await _resolveAndApplyEventLabel(evt);
-      resolvedCount++;
+      if (!isConnectivityOfflineEvent) {
+        resolvedCount++;
+      }
     }
   }
 
@@ -968,10 +979,14 @@ class TelemetryController extends StateNotifier<TelemetryState> {
 
     _inFlightEventGeocodes.add(event.eventId);
     try {
+      final bool offlineDatasetOnly =
+          event.eventType == TripEventType.networkLost ||
+          event.eventType == TripEventType.networkRestored;
       final resolved = await _reverseGeocoding.reverseGeocode(
         latitude: event.latitude!,
         longitude: event.longitude!,
         preferUrdu: _readPreferUrdu(),
+        offlineDatasetOnly: offlineDatasetOnly,
       );
       if (!mounted || !resolved.isResolved) return;
 
@@ -1014,7 +1029,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     }
   }
 
-  TrackingSessionStatus _deriveStatusFromReadiness(
+  static TrackingSessionStatus deriveStatusFromReadiness(
     LocationReadinessStatus readiness, {
     TrackingSessionStatus fallbackOnReady = TrackingSessionStatus.idle,
   }) {
@@ -1037,6 +1052,16 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       return TrackingSessionStatus.error;
     }
     return fallbackOnReady;
+  }
+
+  TrackingSessionStatus _deriveStatusFromReadiness(
+    LocationReadinessStatus readiness, {
+    TrackingSessionStatus fallbackOnReady = TrackingSessionStatus.idle,
+  }) {
+    return deriveStatusFromReadiness(
+      readiness,
+      fallbackOnReady: fallbackOnReady,
+    );
   }
 
   static double calculateHaversineMeters(
@@ -1069,7 +1094,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
 
     _enqueueDbWrite(() async {
       if (!mounted || state.activeTripId != tripId) return;
-      await _persistence.appendTripEvent(
+      final created = await _persistence.appendTripEvent(
         tripId: tripId,
         ownerUserId: ownerId,
         eventType: eventType,
@@ -1082,6 +1107,9 @@ class TelemetryController extends StateNotifier<TelemetryState> {
         pendingOutboxCount: pending,
         tripHistory: history,
       );
+      if (created.latitude != null && created.longitude != null) {
+        unawaited(_resolveAndApplyEventLabel(created));
+      }
     }).catchError((Object e) {
       AppLogger.error('Failed recording connectivity trip event', e);
     });
@@ -1131,10 +1159,15 @@ class TelemetryController extends StateNotifier<TelemetryState> {
 
   Future<SyncRunSummary> syncPendingRecords({bool forceRetry = false}) async {
     if (state.networkStatus == NetworkStatus.offline) {
-      final pending = await _persistence.countPendingOutbox();
+      final snapshot = await _enqueueDbWrite(() async {
+        final pending = await _persistence.countPendingOutbox();
+        final history = await _persistence.loadTripHistory(limit: 25);
+        return (pending: pending, history: history);
+      });
       if (mounted) {
         state = state.copyWith(
-          pendingOutboxCount: pending,
+          pendingOutboxCount: snapshot.pending,
+          tripHistory: snapshot.history,
           syncRunStatus: SyncRunStatus.deferredOffline,
         );
       }
@@ -1142,7 +1175,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
         status: SyncRunStatus.deferredOffline,
         syncedCount: 0,
         retryCount: 0,
-        pendingRemaining: pending,
+        pendingRemaining: snapshot.pending,
         completedAtUtc: DateTime.now().toUtc(),
       );
     }
@@ -1155,11 +1188,20 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     );
 
     late final SyncRunSummary summary;
+    ({int pending, List<TripHistorySummary> history})? postSyncSnapshot;
     try {
       summary = await _syncWorker.runSync(forceRetry: forceRetry);
     } finally {
       if (!_disposed && mounted) {
-        await refreshPersistenceSummary();
+        try {
+          postSyncSnapshot = await _enqueueDbWrite(() async {
+            final pending = await _persistence.countPendingOutbox();
+            final history = await _persistence.loadTripHistory(limit: 25);
+            return (pending: pending, history: history);
+          });
+        } catch (e) {
+          AppLogger.error('Failed reloading post-sync SQLite state', e);
+        }
       }
     }
 
@@ -1171,19 +1213,36 @@ class TelemetryController extends StateNotifier<TelemetryState> {
         !connectivityNow.contains(ConnectivityResult.none);
 
     if (!mounted) return summary;
+    final actualPending =
+        postSyncSnapshot?.pending ?? summary.pendingRemaining;
+    final updatedHistory = postSyncSnapshot?.history ?? state.tripHistory;
+    final resolvedSyncStatus =
+        (actualPending > 0 && summary.status == SyncRunStatus.synced)
+            ? SyncRunStatus.retryScheduled
+            : summary.status;
+
     state = state.copyWith(
       isSyncing: false,
-      syncRunStatus: summary.status,
+      syncRunStatus: resolvedSyncStatus,
       networkStatus: stillOnline ? NetworkStatus.online : NetworkStatus.offline,
-      pendingOutboxCount: summary.pendingRemaining,
+      pendingOutboxCount: actualPending,
+      tripHistory: updatedHistory,
+      isHistoryLoading: false,
       lastSyncedAtUtc: (summary.syncedCount > 0 ||
-              summary.status == SyncRunStatus.synced)
+              resolvedSyncStatus == SyncRunStatus.synced)
           ? summary.completedAtUtc
           : state.lastSyncedAtUtc,
       lastSyncError: summary.lastError,
       clearLastSyncError: summary.lastError == null,
     );
-    return summary;
+    return SyncRunSummary(
+      status: resolvedSyncStatus,
+      syncedCount: summary.syncedCount,
+      retryCount: summary.retryCount,
+      pendingRemaining: actualPending,
+      lastError: summary.lastError,
+      completedAtUtc: summary.completedAtUtc,
+    );
   }
 
   Future<void> addMockTelemetry() async {

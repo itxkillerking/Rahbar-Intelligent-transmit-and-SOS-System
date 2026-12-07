@@ -184,4 +184,127 @@ void main() {
     expect(label.source, PlaceLabelSource.approvedDataset);
     expect(label.canPersistToDatabase, isTrue);
   });
+
+  test('online Mapbox v6 requests fine types and formats street/neighborhood before city', () async {
+    Uri? capturedUri;
+    final mockClient = MockClient((req) async {
+      capturedUri = req.url;
+      return http.Response(
+        jsonEncode({
+          'type': 'FeatureCollection',
+          'features': [
+            {
+              'properties': {
+                'name_preferred': 'Lahore',
+                'feature_type': 'place',
+                'context': {
+                  'place': {'name': 'Lahore'},
+                  'region': {'name': 'Punjab'},
+                },
+              },
+            },
+            {
+              'properties': {
+                'name_preferred': 'Allama Iqbal Road',
+                'feature_type': 'street',
+                'context': {
+                  'street': {'name': 'Allama Iqbal Road'},
+                  'neighborhood': {'name': 'Garhi Shahu'},
+                  'place': {'name': 'Lahore'},
+                  'region': {'name': 'Punjab'},
+                  'country': {'name': 'Pakistan'},
+                },
+              },
+            },
+          ],
+        }),
+        200,
+      );
+    });
+
+    final service = MapboxReverseGeocodingService(
+      httpClient: mockClient,
+      connectivityService: connectivity,
+      offlineGazetteer: realGazetteer,
+      accessToken: 'pk.test_token',
+      permanentStorageEnabled: false,
+    );
+
+    final label = await service.reverseGeocode(
+      latitude: 31.5642,
+      longitude: 74.3612,
+    );
+    expect(
+      capturedUri?.queryParameters['types'],
+      'address,street,neighborhood,locality,place',
+    );
+    expect(label.displayLabel, 'Near Allama Iqbal Road, Garhi Shahu, Lahore');
+    expect(label.neighborhood, 'Garhi Shahu');
+    expect(label.city, 'Lahore');
+  });
+
+  test('offline gazetteer prioritizes PPLX and local PPL within 5km over broad city center', () async {
+    final customJson = jsonEncode({
+      'admin1': {'04': 'Punjab'},
+      'places': [
+        ['Lahore', 31.5580, 74.3507, '04', 'PPLA', 11126285],
+        // ~3.9 km away PPLX
+        ['Model Town', 31.5240, 74.3400, '04', 'PPLX', 0],
+      ],
+    });
+    final gazetteer = OfflinePakistanGazetteer(
+      loadAssetJson: () async => customJson,
+    );
+
+    // 1.1km from Lahore PPLA center vs ~3.4km from Model Town PPLX -> prefers neighborhood
+    final nearPplx = await gazetteer.lookupNearest(
+      latitude: 31.5510,
+      longitude: 74.3430,
+    );
+    expect(nearPplx.displayLabel, 'Near Model Town, Lahore');
+
+    final pplOnlyJson = jsonEncode({
+      'admin1': {'04': 'Punjab'},
+      'places': [
+        ['Lahore', 31.5580, 74.3507, '04', 'PPLA', 11126285],
+        // Local PPL town within 3km when closest point is PPLA
+        ['Garhi Shahu', 31.5640, 74.3650, '04', 'PPL', 0],
+      ],
+    });
+    final pplGazetteer = OfflinePakistanGazetteer(
+      loadAssetJson: () async => pplOnlyJson,
+    );
+    // Closer to PPLA center (700m) than Garhi Shahu PPL (1.4km) -> still picks Garhi Shahu
+    final nearLocalPpl = await pplGazetteer.lookupNearest(
+      latitude: 31.5600,
+      longitude: 74.3550,
+    );
+    expect(nearLocalPpl.displayLabel, 'Near Garhi Shahu, Lahore');
+  });
+
+  test('offlineDatasetOnly bypasses Mapbox HTTP even while online', () async {
+    var httpCalls = 0;
+    final mockClient = MockClient((_) async {
+      httpCalls++;
+      return http.Response('{}', 200);
+    });
+
+    final service = MapboxReverseGeocodingService(
+      httpClient: mockClient,
+      connectivityService: connectivity,
+      offlineGazetteer: realGazetteer,
+      accessToken: 'pk.test_token',
+      permanentStorageEnabled: false,
+    );
+
+    final offlineOnlyLabel = await service.reverseGeocode(
+      latitude: 31.5105,
+      longitude: 74.3440,
+      offlineDatasetOnly: true,
+    );
+    expect(httpCalls, 0);
+    expect(offlineOnlyLabel.isResolved, isTrue);
+    expect(offlineOnlyLabel.source, PlaceLabelSource.approvedDataset);
+    expect(offlineOnlyLabel.canPersistToDatabase, isTrue);
+  });
 }

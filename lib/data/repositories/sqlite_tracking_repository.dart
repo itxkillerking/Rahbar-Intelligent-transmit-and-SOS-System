@@ -20,6 +20,8 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
     'trip_stopped',
     'trip_completed',
     'sos_activated',
+    'network_lost',
+    'network_restored',
   ];
 
   static const Duration _baseRetryDelay = Duration(seconds: 30);

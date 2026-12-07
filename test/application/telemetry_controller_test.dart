@@ -162,10 +162,19 @@ class FakeReverseGeocodingService implements ReverseGeocodingService {
   bool isPermanentStorageEnabled = false;
 
   int lookupCount = 0;
+  int offlineOnlyLookupCount = 0;
+  bool? lastOfflineDatasetOnly;
   ResolvedPlaceLabel nextLabel = ResolvedPlaceLabel(
     displayLabel: 'Near Liberty Market, Lahore',
     city: 'Lahore',
     source: PlaceLabelSource.temporaryDisplay,
+    resolvedAtUtc: DateTime.utc(2026, 12, 8, 10, 0, 0),
+  );
+  ResolvedPlaceLabel nextOfflineDatasetLabel = ResolvedPlaceLabel(
+    displayLabel: 'Near Garhi Shahu, Lahore',
+    neighborhood: 'Garhi Shahu',
+    city: 'Lahore',
+    source: PlaceLabelSource.approvedDataset,
     resolvedAtUtc: DateTime.utc(2026, 12, 8, 10, 0, 0),
   );
 
@@ -182,8 +191,14 @@ class FakeReverseGeocodingService implements ReverseGeocodingService {
     required double latitude,
     required double longitude,
     bool preferUrdu = false,
+    bool offlineDatasetOnly = false,
   }) async {
     lookupCount++;
+    lastOfflineDatasetOnly = offlineDatasetOnly;
+    if (offlineDatasetOnly) {
+      offlineOnlyLookupCount++;
+      return nextOfflineDatasetLabel;
+    }
     return nextLabel;
   }
 
@@ -996,5 +1011,102 @@ void main() {
     } finally {
       await verifyDb.close();
     }
+  });
+
+  test('network_lost and network_restored resolve via offline GeoNames with zero Mapbox network calls', () async {
+    final controller = container.read(telemetryControllerProvider.notifier);
+    await _pumpMicrotasks(controller);
+
+    fakeLocationService.singleFixResult = LocationFix(
+      latitude: 31.5642,
+      longitude: 74.3612,
+      accuracyMeters: 6.0,
+      timestamp: DateTime.utc(2026, 12, 8, 12, 0, 0),
+      provider: 'gps',
+    );
+    await controller.updateLocation();
+    expect(await controller.startTracking(), isTrue);
+    await _pumpMicrotasks(controller);
+    final tripId = container.read(telemetryControllerProvider).activeTripId!;
+
+    fakeReverseGeocoding.lookupCount = 0;
+    fakeReverseGeocoding.offlineOnlyLookupCount = 0;
+
+    controller.setOffline();
+    await _pumpMicrotasks(controller);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+
+    controller.setOnline();
+    await Future<void>.delayed(const Duration(milliseconds: 1150));
+    await _pumpMicrotasks(controller);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    await controller.refreshPersistenceSummary();
+
+    expect(fakeReverseGeocoding.offlineOnlyLookupCount, greaterThanOrEqualTo(2));
+
+    final summary = container
+        .read(telemetryControllerProvider)
+        .tripHistory
+        .firstWhere((t) => t.trip.tripId == tripId);
+    final lostEvent = summary.events.firstWhere(
+      (e) => e.eventType == TripEventType.networkLost,
+    );
+    final restoredEvent = summary.events.firstWhere(
+      (e) => e.eventType == TripEventType.networkRestored,
+    );
+    expect(lostEvent.placeLabel, 'Near Garhi Shahu, Lahore');
+    expect(lostEvent.labelSource, 'approved_dataset');
+    expect(restoredEvent.placeLabel, 'Near Garhi Shahu, Lahore');
+    expect(restoredEvent.labelSource, 'approved_dataset');
+  });
+
+  test('syncPendingRecords reloads SQLite outbox count and tripHistory atomically after sync', () async {
+    final controller = container.read(telemetryControllerProvider.notifier);
+    await _pumpMicrotasks(controller);
+
+    fakeLocationService.singleFixResult = LocationFix(
+      latitude: 31.5204,
+      longitude: 74.3587,
+      accuracyMeters: 6.0,
+      timestamp: DateTime.utc(2026, 12, 8, 12, 5, 0),
+      provider: 'gps',
+    );
+    expect(await controller.startTracking(), isTrue);
+    await _pumpMicrotasks(controller);
+    final tripId = container.read(telemetryControllerProvider).activeTripId!;
+
+    // Stop trip with gateway unauthenticated -> records stay pending > 0
+    await controller.stopTracking();
+    await _pumpMicrotasks(controller);
+    expect(
+      container.read(telemetryControllerProvider).pendingOutboxCount,
+      greaterThan(0),
+    );
+
+    // Partial failure / unauthenticated keeps actual SQLite count & matching trip pendingOutboxCount
+    fakeTripSyncGateway.authenticated = false;
+    final deferred = await controller.syncNow();
+    expect(deferred.pendingRemaining, greaterThan(0));
+    expect(
+      container.read(telemetryControllerProvider).pendingOutboxCount,
+      deferred.pendingRemaining,
+    );
+    final preAckSummary = container
+        .read(telemetryControllerProvider)
+        .tripHistory
+        .firstWhere((t) => t.trip.tripId == tripId);
+    expect(preAckSummary.pendingOutboxCount, deferred.pendingRemaining);
+
+    // Authenticated sync drains outbox and updates both pendingOutboxCount & tripHistory simultaneously
+    fakeTripSyncGateway.authenticated = true;
+    final synced = await controller.syncNow();
+    expect(synced.status, SyncRunStatus.synced);
+    expect(synced.pendingRemaining, 0);
+    expect(container.read(telemetryControllerProvider).pendingOutboxCount, 0);
+    final postAckSummary = container
+        .read(telemetryControllerProvider)
+        .tripHistory
+        .firstWhere((t) => t.trip.tripId == tripId);
+    expect(postAckSummary.pendingOutboxCount, 0);
   });
 }

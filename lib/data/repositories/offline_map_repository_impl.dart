@@ -17,6 +17,8 @@ const String _mapboxAccessToken = String.fromEnvironment('ACCESS_TOKEN');
 class OfflineMapRepositoryImpl implements OfflineMapRepository {
   static const String _styleUri = MapboxStyles.STANDARD;
   static const String _prefsKey = 'rahbar_offline_packages_v1';
+  static const String _cachedSummaryPrefsKey =
+      'rahbar_offline_packages_summary_v1';
 
   static const MethodChannel _navChannel = MethodChannel(
     'rahbar/offline_navigation',
@@ -52,6 +54,97 @@ class OfflineMapRepositoryImpl implements OfflineMapRepository {
     _offlineManager = offlineManager;
     _tileStore = tileStore;
     return (offlineManager: offlineManager, tileStore: tileStore);
+  }
+
+  static List<OfflineMapPackage> decodeCachedPackagesFromPrefs(
+    SharedPreferences prefs,
+  ) {
+    final catalogue = PakistanOfflineRegions.catalogue;
+    Map<String, dynamic> summaryMap = const <String, dynamic>{};
+    final rawSummary = prefs.getString(_cachedSummaryPrefsKey);
+    if (rawSummary != null && rawSummary.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawSummary);
+        if (decoded is Map<String, dynamic>) {
+          summaryMap = decoded;
+        }
+      } catch (_) {}
+    }
+
+    Map<String, dynamic> timestamps = const <String, dynamic>{};
+    final rawTimestamps = prefs.getString(_prefsKey);
+    if (rawTimestamps != null && rawTimestamps.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawTimestamps);
+        if (decoded is Map<String, dynamic>) {
+          timestamps = decoded;
+        }
+      } catch (_) {}
+    }
+
+    final bool anyStylePackCached = summaryMap.values.any(
+      (v) => v is Map && v['hasStylePack'] == true,
+    );
+
+    return catalogue.map((spec) {
+      final entry = summaryMap[spec.id];
+      final tsRaw = timestamps[spec.id]?.toString();
+      final ts = tsRaw != null ? DateTime.tryParse(tsRaw)?.toUtc() : null;
+      if (entry is Map) {
+        final hasStylePack = entry['hasStylePack'] == true;
+        final hasMapTiles = entry['hasMapTiles'] == true;
+        final hasRoutingData = entry['hasRoutingData'] == true;
+        final actualMapBytes =
+            (entry['actualMapBytes'] as num?)?.toInt() ?? 0;
+        final actualRoutingBytes =
+            (entry['actualRoutingBytes'] as num?)?.toInt() ?? 0;
+        final entryTsRaw = entry['lastUpdatedUtc']?.toString();
+        final entryTs = entryTsRaw != null
+            ? DateTime.tryParse(entryTsRaw)?.toUtc()
+            : ts;
+        return OfflineMapPackage(
+          spec: spec,
+          hasStylePack: hasStylePack,
+          hasMapTiles: hasMapTiles,
+          hasRoutingData: hasRoutingData,
+          actualMapBytes: actualMapBytes,
+          actualRoutingBytes: actualRoutingBytes,
+          lastUpdatedUtc: (hasMapTiles || hasRoutingData) ? entryTs : null,
+        );
+      }
+
+      if (ts != null) {
+        return OfflineMapPackage(
+          spec: spec,
+          hasStylePack: anyStylePackCached,
+          hasMapTiles: true,
+          hasRoutingData: true,
+          lastUpdatedUtc: ts,
+        );
+      }
+      return OfflineMapPackage(spec: spec, hasStylePack: anyStylePackCached);
+    }).toList();
+  }
+
+  Future<void> _saveCachedSummary(List<OfflineMapPackage> packages) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final payload = <String, dynamic>{};
+      for (final pkg in packages) {
+        if (pkg.hasStylePack || pkg.hasMapTiles || pkg.hasRoutingData) {
+          payload[pkg.spec.id] = <String, dynamic>{
+            'hasStylePack': pkg.hasStylePack,
+            'hasMapTiles': pkg.hasMapTiles,
+            'hasRoutingData': pkg.hasRoutingData,
+            'actualMapBytes': pkg.actualMapBytes,
+            'actualRoutingBytes': pkg.actualRoutingBytes,
+            if (pkg.lastUpdatedUtc != null)
+              'lastUpdatedUtc': pkg.lastUpdatedUtc!.toIso8601String(),
+          };
+        }
+      }
+      await prefs.setString(_cachedSummaryPrefsKey, jsonEncode(payload));
+    } catch (_) {}
   }
 
   Future<Map<String, DateTime>> _readTimestampMetadata() async {
@@ -138,7 +231,7 @@ class OfflineMapRepositoryImpl implements OfflineMapRepository {
       debugPrint('Native listRoutingRegions check skipped: $e');
     }
 
-    return catalogue.map((spec) {
+    final packages = catalogue.map((spec) {
       final mapInfo = tileRegionsById[spec.mapRegionId];
       final routingInfo = tileRegionsById[spec.routingRegionId];
       final hasMapTiles = mapInfo != null && mapInfo.count > 0;
@@ -156,6 +249,8 @@ class OfflineMapRepositoryImpl implements OfflineMapRepository {
             : null,
       );
     }).toList();
+    unawaited(_saveCachedSummary(packages));
+    return packages;
   }
 
   @override

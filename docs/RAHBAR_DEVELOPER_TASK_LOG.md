@@ -89,3 +89,26 @@
   - `.\gradlew.bat :app:assembleDebug --no-daemon --max-workers=2`: Passed (`BUILD SUCCESSFUL`).
 - **Physical Samsung Galaxy A17 (Android 17 / API 37) verification:**
   - Verified live `fused` GPS fix (`31.5851° N, 74.3488° E`), weak indoor signal detection (`100 m`, preserving last accurate timestamp), `RahbAR Live Location Active` and `RahbAR Location Tracking Paused` notifications coexisting cleanly with `RAHBAR Protection Active` (status-bar location indicator turning off immediately on Pause), locked-screen survival, offline mode tile rendering, and clean scale-bar and floating bottom-nav separation.
+
+---
+
+## Entry #07 — Batch 7: Reverse Geocoding, Offline Pakistan Gazetteer & UI Polish (Device Verified)
+- **Branch:** `feat/tracking-batch7-8-geocoding-sync`
+- **Test Device:** Samsung Galaxy A17 (Android 17, API 37) | `compileSdk/targetSdk = 36`
+- **Implemented:**
+  - Mapbox Geocoding API v6 reverse lookup (`permanent=false` temporary display-only by default, `permanent=true` opt-in guard) prioritizing street/neighborhood/locality results.
+  - Bundled 25,000 real GeoNames Pakistan populated places (`assets/data/pakistan_places_offline.json`, ~1.2 MB, generated via `scripts/build_pakistan_gazetteer.py`, CC BY 4.0) with urban `PPLX`/`PPL` priority for offline area resolution (including `network_lost` / `network_restored` events).
+  - SQLite v1 → v2 migration adding `resolved_at_utc` on `trip_events` and strict repository guard preventing temporary Mapbox labels from persisting.
+  - Cleaned Local Trip History timeline rows, unclipped `View History` / `Sync Now` action row, and Frame-1 `StartupHydrator` pre-loading (`SharedPreferences`, cached auth/profile, protection state, offline maps summary, SQLite history) removing the 2-second startup delay.
+- **Verification:** `flutter analyze --no-pub` (0 issues), `flutter test --no-pub` (60/60 passed), verified live on Samsung Galaxy A17.
+
+## Entry #08 — Batch 8: Backend Cloud Sync & 4 Field Bug Fixes (Device Verified)
+- **Branch:** `feat/tracking-batch7-8-geocoding-sync`
+- **Implemented:**
+  - FastAPI + PostgreSQL idempotent trip sync endpoints (`/api/v1/trips`, `/points/batch`, `/events/batch`, `/routes/batch`) with per-UUID ACKs (`accepted_ids`, `duplicate_ids`, `rejected`) and Alembic migration `a1b2c3d4e5f6_add_trip_tracking_tables.py`.
+  - Single-flight Flutter `SyncWorker` draining SQLite `sync_outbox` with exponential backoff, strict server-ACK transitions, manual `Sync Now`, and synchronized card/modal outbox counts.
+  - **Bug Fix 1:** Suppressed transient Mapbox Cronet mobile-network tile error banners in `tracking_screen.dart`.
+  - **Bug Fix 2:** Upgraded Android API 31+ `FUSED_PROVIDER` to `LocationRequest.QUALITY_HIGH_ACCURACY` in `RahbarLocationService.kt` + Haversine fallback speed in `telemetry_controller.dart`.
+  - **Bug Fix 3:** Fixed Dev OTP auto-fill double-verification race in `otp_screen.dart` and `auth_controller.dart`.
+  - **Bug Fix 4:** Fixed 30-day persistent login logout on cold restart/DB errors (`503` vs `401` in `auth_service.py`, single-flight refresh lock + 15 s timeouts in `api_client.dart`, hardened Android Keystore options in `token_storage.dart`, offline-safe `checkSession()`).
+- **Verification:** `pytest` (50/50 passed), `flutter test` (60/60 passed), verified end-to-end on Samsung Galaxy A17.
