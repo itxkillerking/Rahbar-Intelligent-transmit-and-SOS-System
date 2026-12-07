@@ -112,3 +112,25 @@
   - **Bug Fix 3:** Fixed Dev OTP auto-fill double-verification race in `otp_screen.dart` and `auth_controller.dart`.
   - **Bug Fix 4:** Fixed 30-day persistent login logout on cold restart/DB errors (`503` vs `401` in `auth_service.py`, single-flight refresh lock + 15 s timeouts in `api_client.dart`, hardened Android Keystore options in `token_storage.dart`, offline-safe `checkSession()`).
 - **Verification:** `pytest` (50/50 passed), `flutter test` (60/60 passed), verified end-to-end on Samsung Galaxy A17.
+
+---
+
+## Entry #09 — Batch 9: Multi-Provider Inside-City Search, Shortest-Path Routing & Google-Maps Visuals (Device Verified)
+- **Branch:** `feat/tracking-batch9-10-routing-completion`
+- **Test Device:** Samsung Galaxy A17 (Android 17, API 37) | `compileSdk/targetSdk = 36`
+- **Implemented:**
+  - Multi-provider destination search (`MapboxDestinationSearchService`) querying OpenStreetMap Nominatim (`countrycodes=pk`, proximity viewbox), Photon (Pakistan bbox), and Mapbox Search Box API v1 (`/suggest` + `/retrieve` with UUIDv4 `session_token` rotation) in parallel with proper `User-Agent`/`Accept-Language` headers, 2-character query support (`UOL`, `LUMS`, inside-city areas/branches), direct OSM coordinates for instant route plotting, and strict offline `OfflinePakistanGazetteer` fallback.
+  - Shortest-path driving route calculation (`MapboxDirectionsService`) using `alternatives=true&overview=full&geometries=geojson` (selecting minimum distance, breaking ties by duration) plus `OfflineNavigationChannel` offline routing fallback.
+  - Append-only SQLite `trip_routes` versioning (`v1`, `v2`, `v3`), mid-trip destination change/clear (`destination_changed` event + atomic outbox queueing), and offline-safe optional destination free-tracking.
+  - Google-Maps-style map visuals (`tracking_screen.dart`): two-layer blue route polyline (`#174EA6` casing + `#4285F4` core), smooth route camera framing, 3-layer glowing blue GPS puck, crisp `#EA4335` destination pin, and keyboard-aware UI (`app_shell.dart` hiding `FloatingBottomNavigation` when keyboard is visible).
+- **Verification:** `flutter analyze --no-pub` (0 issues), `mapbox_destination_search_service_test.dart` & `mapbox_directions_service_test.dart` passed, verified live on Samsung Galaxy A17.
+
+## Entry #10 — Batch 10: Route Deviation Detection, Auto-Recalculation, Trip Completion & SOS Sync Hook (Device Verified)
+- **Branch:** `feat/tracking-batch9-10-routing-completion`
+- **Implemented:**
+  - Pure segment-projection `RouteDeviationDetector` (`> 75 m` off-route across 3 consecutive accurate fixes `<= 35 m`, `45 s` recalculation cooldown, `<= 50 m` arrival detection) with silent non-alarm handling.
+  - Automatic online route recalculation appending new `trip_routes` versions and persisting `route_deviation` + `route_recalculated` events atomically to SQLite + `sync_outbox`, with graceful offline continuation notice.
+  - `completeTrip()` flow logging `trip_completed` and `completed` trip status atomically with immediate sync when online.
+  - Non-invasive `emergencyControllerProvider` listener in `TelemetryController` logging `sos_activated` on active trips and triggering immediate `syncPendingRecords()` without modifying core SOS or native services.
+  - Bilingual EN/UR tracking strings in `locale_controller.dart`.
+- **Verification:** `flutter test --no-pub` passed across `route_deviation_detector_test.dart`, `sqlite_tracking_repository_test.dart`, `telemetry_controller_test.dart`, `mapbox_destination_search_service_test.dart`, and `mapbox_directions_service_test.dart`.

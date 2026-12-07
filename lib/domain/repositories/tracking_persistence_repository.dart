@@ -31,6 +31,7 @@ abstract class TrackingPersistenceRepository {
     double? originLng,
     double? destinationLat,
     double? destinationLng,
+    String? destinationLabel,
   });
 
   Future<TrackPointRecord> appendTrackPoint({
@@ -77,6 +78,15 @@ abstract class TrackingPersistenceRepository {
     LocationFix? fix,
     String? oldValue,
     String? newValue,
+    String? destinationLabel,
+  });
+
+  Future<TripRecord?> clearTripDestination({
+    required String tripId,
+    required String ownerUserId,
+    LocationFix? fix,
+    String? oldValue,
+    DateTime? occurredAtUtc,
   });
 
   // Batch 7: Persistent reverse-geocoded place labels (permanent/approved only)

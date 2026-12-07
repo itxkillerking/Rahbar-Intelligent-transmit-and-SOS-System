@@ -1,21 +1,25 @@
 import 'dart:async';
 import 'dart:io';
-
+import 'package:flutter/services.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:rahbar/application/emergency_controller.dart';
 import 'package:rahbar/application/providers.dart';
 import 'package:rahbar/application/telemetry_controller.dart';
 import 'package:rahbar/data/local/rahbar_tracking_database.dart';
 import 'package:rahbar/data/repositories/sqlite_tracking_repository.dart';
 import 'package:rahbar/domain/models/location_fix.dart';
 import 'package:rahbar/domain/models/place_label.dart';
+import 'package:rahbar/domain/models/routing_models.dart';
 import 'package:rahbar/domain/models/sync_models.dart';
 import 'package:rahbar/domain/models/tracking_persistence_models.dart';
 import 'package:rahbar/domain/services/connectivity_service.dart';
+import 'package:rahbar/domain/services/destination_search_service.dart';
 import 'package:rahbar/domain/services/location_service.dart';
 import 'package:rahbar/domain/services/reverse_geocoding_service.dart';
+import 'package:rahbar/domain/services/route_calculation_service.dart';
 import 'package:rahbar/domain/services/trip_sync_gateway.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -262,6 +266,41 @@ class FakeTelemetryTripSyncGateway implements TripSyncGateway {
   }
 }
 
+class FakeDestinationSearchService implements DestinationSearchService {
+  @override
+  Future<List<DestinationSuggestion>> suggest({
+    required String query,
+    double? proximityLat,
+    double? proximityLng,
+    int limit = 6,
+  }) async =>
+      const [];
+
+  @override
+  Future<SelectedDestination?> retrieve(DestinationSuggestion suggestion) async =>
+      null;
+
+  @override
+  void resetSession() {}
+}
+
+class FakeRouteCalculationService implements RouteCalculationService {
+  int routeCalls = 0;
+  CalculatedRouteResult? nextRoute;
+
+  @override
+  Future<CalculatedRouteResult?> calculateRoute({
+    required double originLat,
+    required double originLng,
+    required double destLat,
+    required double destLng,
+    String? offlinePackageId,
+  }) async {
+    routeCalls++;
+    return nextRoute;
+  }
+}
+
 Future<void> _pumpMicrotasks([TelemetryController? controller]) async {
   await Future<void>.delayed(const Duration(milliseconds: 25));
   if (controller != null) {
@@ -270,6 +309,26 @@ Future<void> _pumpMicrotasks([TelemetryController? controller]) async {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  for (final channelName in const [
+    'com.example.rahbar/widget_channel',
+    'com.example.rahbar/hardware_trigger',
+    'com.llfbandit.record/messages',
+  ]) {
+    messenger.setMockMethodCallHandler(
+      MethodChannel(channelName),
+      (MethodCall call) async {
+        if (call.method == 'hasPermission' ||
+            call.method == 'isRecording' ||
+            call.method == 'isPaused') {
+          return false;
+        }
+        return null;
+      },
+    );
+  }
   setUpAll(() {
     sqfliteFfiInit();
   });
@@ -324,12 +383,14 @@ void main() {
   tearDown(() async {
     container.dispose();
     // Allow async SQLite close in ref.onDispose to settle before deleting dir.
-    await Future<void>.delayed(const Duration(milliseconds: 25));
+    await Future<void>.delayed(const Duration(milliseconds: 60));
     await fakeLocationService.dispose();
     await fakeConnectivityService.dispose();
-    if (await tempDir.exists()) {
-      await tempDir.delete(recursive: true);
-    }
+    try {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    } on FileSystemException catch (_) {}
   });
 
   test('defaults to Pakistan fallback camera until live GPS fix arrives',
@@ -1108,5 +1169,162 @@ void main() {
         .tripHistory
         .firstWhere((t) => t.trip.tripId == tripId);
     expect(postAckSummary.pendingOutboxCount, 0);
+  });
+
+  test('Batch 9 & 10: append-only route versioning, mid-trip destination change, 3-fix deviation reroute, SOS hook, and completeTrip', () async {
+    final fakeSearch = FakeDestinationSearchService();
+    final fakeRouting = FakeRouteCalculationService();
+    final routePoints = <LatLngPoint>[
+      const LatLngPoint(latitude: 31.5200, longitude: 74.3500),
+      const LatLngPoint(latitude: 31.5300, longitude: 74.3500),
+    ];
+    fakeRouting.nextRoute = CalculatedRouteResult(
+      coordinates: routePoints,
+      geometryJson: CalculatedRouteResult.encodeLineStringGeometry(routePoints),
+      distanceMeters: 1500.0,
+      durationSeconds: 180.0,
+      routerOrigin: 'mapbox_directions_v5',
+    );
+
+    final routedContainer = ProviderContainer(
+      overrides: [
+        locationServiceProvider.overrideWithValue(fakeLocationService),
+        connectivityServiceProvider.overrideWithValue(fakeConnectivityService),
+        reverseGeocodingServiceProvider.overrideWithValue(fakeReverseGeocoding),
+        destinationSearchServiceProvider.overrideWithValue(fakeSearch),
+        routeCalculationServiceProvider.overrideWithValue(fakeRouting),
+        tripSyncGatewayProvider.overrideWithValue(fakeTripSyncGateway),
+        trackingDatabaseProvider.overrideWith((ref) {
+          final db = RahbarTrackingDatabase(
+            databaseFactoryOverride: databaseFactoryFfi,
+            databasePathOverride: dbPath,
+          );
+          ref.onDispose(db.close);
+          return db;
+        }),
+        trackingOwnerIdResolverProvider.overrideWithValue(
+          () async => 'owner-uuid-123',
+        ),
+        activeOfflinePackageResolverProvider.overrideWithValue(
+          (_) => 'pk-punjab-lahore',
+        ),
+      ],
+    );
+
+    try {
+      final controller = routedContainer.read(telemetryControllerProvider.notifier);
+      await _pumpMicrotasks(controller);
+
+      final t0 = DateTime.utc(2026, 12, 8, 13, 0, 0);
+      fakeLocationService.singleFixResult = LocationFix(
+        latitude: 31.5200,
+        longitude: 74.3500,
+        accuracyMeters: 6.0,
+        timestamp: t0,
+        provider: 'gps',
+      );
+      await controller.updateLocation();
+
+      // Pre-trip destination -> startTracking persists route v1
+      await controller.setOrChangeDestination(
+        const SelectedDestination(
+          name: 'Liberty Market',
+          displayLabel: 'Liberty Market, Lahore',
+          latitude: 31.5300,
+          longitude: 74.3500,
+        ),
+      );
+      expect(await controller.startTracking(), isTrue);
+      await _pumpMicrotasks(controller);
+      final tripId = routedContainer.read(telemetryControllerProvider).activeTripId!;
+      expect(routedContainer.read(telemetryControllerProvider).currentRouteVersion, 1);
+
+      // Mid-trip destination change -> appends route v2 + destination_changed event
+      final changedPoints = <LatLngPoint>[
+        const LatLngPoint(latitude: 31.5200, longitude: 74.3500),
+        const LatLngPoint(latitude: 31.5400, longitude: 74.3500),
+      ];
+      fakeRouting.nextRoute = CalculatedRouteResult(
+        coordinates: changedPoints,
+        geometryJson:
+            CalculatedRouteResult.encodeLineStringGeometry(changedPoints),
+        distanceMeters: 2200.0,
+        durationSeconds: 260.0,
+        routerOrigin: 'mapbox_directions_v5',
+      );
+      await controller.setOrChangeDestination(
+        const SelectedDestination(
+          name: 'Al Khan Restaurant',
+          displayLabel: 'Al Khan Restaurant, Shalimar',
+          latitude: 31.5400,
+          longitude: 74.3500,
+        ),
+      );
+      await _pumpMicrotasks(controller);
+      expect(routedContainer.read(telemetryControllerProvider).currentRouteVersion, 2);
+
+      // 3 consecutive accurate off-route fixes (>75m east) trigger route_deviation + auto-recalc v3
+      final reroutedPoints = <LatLngPoint>[
+        const LatLngPoint(latitude: 31.5250, longitude: 74.3530),
+        const LatLngPoint(latitude: 31.5400, longitude: 74.3500),
+      ];
+      fakeRouting.nextRoute = CalculatedRouteResult(
+        coordinates: reroutedPoints,
+        geometryJson:
+            CalculatedRouteResult.encodeLineStringGeometry(reroutedPoints),
+        distanceMeters: 1900.0,
+        durationSeconds: 220.0,
+        routerOrigin: 'mapbox_directions_v5',
+      );
+      for (int i = 1; i <= 3; i++) {
+        fakeLocationService.emitFix(
+          LocationFix(
+            latitude: 31.5250,
+            longitude: 74.3530,
+            accuracyMeters: 8.0,
+            timestamp: t0.add(Duration(seconds: 10 + i * 3)),
+            provider: 'gps',
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await _pumpMicrotasks(controller);
+      expect(routedContainer.read(telemetryControllerProvider).currentRouteVersion, 3);
+
+      // Non-invasive SOS activation hook logs sos_activated & syncs when online
+      fakeTripSyncGateway.authenticated = true;
+      await routedContainer
+          .read(emergencyControllerProvider.notifier)
+          .startSilentDangerEmergency();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await _pumpMicrotasks(controller);
+
+      // Complete trip
+      expect(await controller.completeTrip(), isTrue);
+      await _pumpMicrotasks(controller);
+
+      final summary = routedContainer
+          .read(telemetryControllerProvider)
+          .tripHistory
+          .firstWhere((t) => t.trip.tripId == tripId);
+      expect(summary.trip.status, TripStatus.completed);
+      expect(summary.trip.currentRouteVersion, 3);
+      expect(summary.routes.map((r) => r.versionNo).toList(), [1, 2, 3]);
+
+      final eventTypes = summary.events.map((e) => e.eventType).toSet();
+      expect(eventTypes, contains(TripEventType.tripStarted));
+      expect(eventTypes, contains(TripEventType.destinationChanged));
+      expect(eventTypes, contains(TripEventType.routeDeviation));
+      expect(eventTypes, contains(TripEventType.routeRecalculated));
+      expect(eventTypes, contains(TripEventType.sosActivated));
+      expect(eventTypes, contains(TripEventType.tripCompleted));
+    } finally {
+      await routedContainer
+          .read(telemetryControllerProvider.notifier)
+          .refreshPersistenceSummary();
+      routedContainer.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
   });
 }

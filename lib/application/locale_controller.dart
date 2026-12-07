@@ -183,6 +183,18 @@ class AppStrings {
     'sync_retry_scheduled': 'Retry scheduled — waiting for connection or server.',
     'sync_waiting_signin': 'Sign in required to upload saved trips.',
     'sync_offline_deferred': 'Offline — saved on this phone until internet returns.',
+    // Batch 9 & 10 Destination Search, Routing, Deviation & Arrival
+    'search_destination_hint': 'Optional: Search destination or branch...',
+    'offline_search_result': 'Offline area',
+    'calculating_route': 'Calculating route...',
+    'route_unavailable_offline': 'Route preview unavailable offline — free GPS tracking continues.',
+    'off_route_local_tracking': 'Off route — tracking continues locally',
+    'destination_lookup_failed': 'Unable to retrieve destination coordinates.',
+    'change_destination': 'Change',
+    'clear_destination': 'Clear',
+    'complete_trip': 'Complete Trip',
+    'arrival_prompt': 'You are within 50 m of your destination.',
+    'route_eta': 'ETA',
   };
 
   static const Map<String, String> _ur = {
@@ -336,6 +348,18 @@ class AppStrings {
     'sync_retry_scheduled': 'دوبارہ کوشش طے ہے — سرور یا انٹرنیٹ کا انتظار ہے۔',
     'sync_waiting_signin': 'محفوظ شدہ سفر اپ لوڈ کرنے کے لیے سائن ان کریں۔',
     'sync_offline_deferred': 'آف لائن — انٹرنیٹ آنے تک اس فون پر محفوظ ہے۔',
+    // Batch 9 & 10 Destination Search, Routing, Deviation & Arrival
+    'search_destination_hint': 'اختیاری: منزل یا برانچ تلاش کریں...',
+    'offline_search_result': 'آف لائن علاقہ',
+    'calculating_route': 'راستہ تلاش کیا جا رہا ہے...',
+    'route_unavailable_offline': 'آف لائن راستہ دستیاب نہیں — مفت GPS ٹریکنگ جاری رہے گی۔',
+    'off_route_local_tracking': 'راستے سے ہٹ گئے — مقامی ٹریکنگ جاری ہے',
+    'destination_lookup_failed': 'منزل کے نقاط حاصل نہیں ہو سکے۔',
+    'change_destination': 'تبدیل کریں',
+    'clear_destination': 'صاف کریں',
+    'complete_trip': 'سفر مکمل کریں',
+    'arrival_prompt': 'آپ اپنی منزل کے 50 میٹر کے اندر پہنچ چکے ہیں۔',
+    'route_eta': 'متوقع وقت',
   };
 
   static String get(bool isUrdu, String key) {

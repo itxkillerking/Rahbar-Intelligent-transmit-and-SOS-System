@@ -224,6 +224,82 @@ class OfflinePakistanGazetteer {
     );
   }
 
+  /// Offline area search across GeoNames Pakistan entries (zero network calls).
+  Future<List<({OfflineGazetteerEntry entry, String areaLabel})>> searchByName(
+    String query, {
+    double? nearLat,
+    double? nearLng,
+    int limit = 6,
+  }) async {
+    final trimmed = query.trim().toLowerCase();
+    if (trimmed.isEmpty || limit <= 0) return const [];
+
+    await ensureLoaded();
+    if (_latBuckets.isEmpty) return const [];
+
+    final scored = <({
+      OfflineGazetteerEntry entry,
+      int matchRank,
+      double? distMeters,
+    })>[];
+
+    for (final bucket in _latBuckets.values) {
+      for (final entry in bucket) {
+        final lowerName = entry.name.toLowerCase();
+        final int rank;
+        if (lowerName == trimmed) {
+          rank = 0;
+        } else if (lowerName.startsWith(trimmed)) {
+          rank = 1;
+        } else if (lowerName.contains(trimmed)) {
+          rank = 2;
+        } else {
+          continue;
+        }
+        final dist = (nearLat != null && nearLng != null)
+            ? _haversineMeters(nearLat, nearLng, entry.latitude, entry.longitude)
+            : null;
+        scored.add((entry: entry, matchRank: rank, distMeters: dist));
+      }
+    }
+
+    scored.sort((a, b) {
+      final rankCmp = a.matchRank.compareTo(b.matchRank);
+      if (rankCmp != 0) return rankCmp;
+      if (a.distMeters != null && b.distMeters != null) {
+        return a.distMeters!.compareTo(b.distMeters!);
+      }
+      return b.entry.population.compareTo(a.entry.population);
+    });
+
+    final results = <({OfflineGazetteerEntry entry, String areaLabel})>[];
+    final seen = <String>{};
+    for (final item in scored) {
+      final e = item.entry;
+      final regionName = _admin1Names[e.admin1Code];
+      String? parentCity;
+      if (e.isUrbanSection || e.featureCode == 'PPL') {
+        parentCity = _findNearestParentCity(
+          latitude: e.latitude,
+          longitude: e.longitude,
+          excludeName: e.name,
+        );
+      }
+      final qualifier = parentCity ??
+          (e.name.toLowerCase() == regionName?.toLowerCase()
+              ? null
+              : regionName);
+      final label = (qualifier != null && qualifier.isNotEmpty)
+          ? '${e.name}, $qualifier'
+          : e.name;
+      final dedupKey = label.toLowerCase();
+      if (!seen.add(dedupKey)) continue;
+      results.add((entry: e, areaLabel: label));
+      if (results.length >= limit) break;
+    }
+    return results;
+  }
+
   String? _findNearestParentCity({
     required double latitude,
     required double longitude,

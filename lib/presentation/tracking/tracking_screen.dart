@@ -52,18 +52,40 @@ class TrackingScreen extends ConsumerStatefulWidget {
 
 class _TrackingScreenState extends ConsumerState<TrackingScreen>
     with WidgetsBindingObserver {
+  static const Color _googleBlueCore = Color(0xFF4285F4);
+  static const Color _googleBlueCasing = Color(0xFF174EA6);
+  static const Color _googleBlueDot = Color(0xFF1A73E8);
+  static const Color _googleRedPin = Color(0xFFEA4335);
+
   MapboxMap? _mapboxMap;
+  PolylineAnnotationManager? _routeCasingManager;
+  PolylineAnnotation? _routeCasingAnnotation;
+  PolylineAnnotationManager? _routeLineManager;
+  PolylineAnnotation? _routeLineAnnotation;
+  CircleAnnotationManager? _puckHaloManager;
+  CircleAnnotation? _puckHaloAnnotation;
   CircleAnnotationManager? _puckManager;
   CircleAnnotation? _puckAnnotation;
+  CircleAnnotationManager? _destinationPinManager;
+  CircleAnnotation? _destinationPinAnnotation;
+  CircleAnnotationManager? _destinationInnerDotManager;
+  CircleAnnotation? _destinationInnerDotAnnotation;
+  String? _lastFittedRouteGeometryJson;
   StreamSubscription<MapContentGestureContext>? _panGestureSub;
   StreamSubscription<MapContentGestureContext>? _zoomGestureSub;
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
+  final ScrollController _scrollController = ScrollController();
+  final GlobalKey _searchCardKey = GlobalKey();
   bool _isUpdatingPuck = false;
+  bool _isUpdatingRouteOverlay = false;
   String? _mapErrorNotice;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _searchFocusNode.addListener(_scrollSearchCardIntoView);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       ref.read(offlineMapControllerProvider.notifier).ensureInitialized();
@@ -82,13 +104,44 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
     }
   }
 
+  void _scrollSearchCardIntoView() {
+    if (!_searchFocusNode.hasFocus || !mounted) return;
+    Future<void>.delayed(const Duration(milliseconds: 220), () {
+      if (!mounted || !_searchFocusNode.hasFocus) return;
+      final ctx = _searchCardKey.currentContext;
+      if (ctx != null && ctx.mounted) {
+        Scrollable.ensureVisible(
+          ctx,
+          alignment: 0.05,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _panGestureSub?.cancel();
     _zoomGestureSub?.cancel();
+    _searchFocusNode.removeListener(_scrollSearchCardIntoView);
+    _searchController.dispose();
+    _searchFocusNode.dispose();
+    _scrollController.dispose();
+    _puckHaloAnnotation = null;
+    _puckHaloManager = null;
     _puckAnnotation = null;
     _puckManager = null;
+    _routeCasingAnnotation = null;
+    _routeCasingManager = null;
+    _routeLineAnnotation = null;
+    _routeLineManager = null;
+    _destinationPinAnnotation = null;
+    _destinationPinManager = null;
+    _destinationInnerDotAnnotation = null;
+    _destinationInnerDotManager = null;
+    _lastFittedRouteGeometryJson = null;
     _mapboxMap = null;
     super.dispose();
   }
@@ -135,6 +188,27 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
     });
   }
 
+  Future<void> _ensureAnnotationManagers(MapboxMap map) async {
+    if (_routeCasingManager == null) {
+      _routeCasingManager =
+          await map.annotations.createPolylineAnnotationManager();
+      await _routeCasingManager!.setLineCap(LineCap.ROUND);
+      await _routeCasingManager!.setLineJoin(LineJoin.ROUND);
+    }
+    if (_routeLineManager == null) {
+      _routeLineManager =
+          await map.annotations.createPolylineAnnotationManager();
+      await _routeLineManager!.setLineCap(LineCap.ROUND);
+      await _routeLineManager!.setLineJoin(LineJoin.ROUND);
+    }
+    _puckHaloManager ??= await map.annotations.createCircleAnnotationManager();
+    _puckManager ??= await map.annotations.createCircleAnnotationManager();
+    _destinationPinManager ??=
+        await map.annotations.createCircleAnnotationManager();
+    _destinationInnerDotManager ??=
+        await map.annotations.createCircleAnnotationManager();
+  }
+
   Future<void> _syncMapToState(
     TelemetryState telemetryState, {
     required bool isSosActive,
@@ -142,6 +216,8 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
   }) async {
     final map = _mapboxMap;
     if (map == null) return;
+
+    await _ensureAnnotationManagers(map);
 
     final fix = telemetryState.displayFix;
     if (fix != null) {
@@ -152,7 +228,13 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
       );
     }
 
-    if (telemetryState.isAutoFollowingCamera || forceCameraMove) {
+    final didFitRoute = await _updateRouteAndDestinationOverlay(
+      telemetryState,
+      fitCameraIfChanged: true,
+    );
+
+    if (!didFitRoute &&
+        (telemetryState.isAutoFollowingCamera || forceCameraMove)) {
       try {
         await map.setCamera(
           CameraOptions(
@@ -181,29 +263,46 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
 
     _isUpdatingPuck = true;
     try {
-      _puckManager ??=
-          await map.annotations.createCircleAnnotationManager();
+      await _ensureAnnotationManagers(map);
       final point = Point(coordinates: Position(fix.longitude, fix.latitude));
-      final fillColor = isSosActive
+      final dotColor = isSosActive
           ? AppTheme.primaryColor.toARGB32()
-          : (isWeakSignal
-              ? AppTheme.warningColor.toARGB32()
-              : AppTheme.pakistanGreen.toARGB32());
+          : _googleBlueDot.toARGB32();
+      final haloColor = isSosActive
+          ? AppTheme.primaryColor.withValues(alpha: 0.22).toARGB32()
+          : _googleBlueCore.withValues(alpha: 0.20).toARGB32();
+      final double haloRadius = isWeakSignal ? 26.0 : 20.0;
+
+      if (_puckHaloAnnotation == null) {
+        _puckHaloAnnotation = await _puckHaloManager!.create(
+          CircleAnnotationOptions(
+            geometry: point,
+            circleRadius: haloRadius,
+            circleColor: haloColor,
+          ),
+        );
+      } else {
+        _puckHaloAnnotation!
+          ..geometry = point
+          ..circleRadius = haloRadius
+          ..circleColor = haloColor;
+        await _puckHaloManager!.update(_puckHaloAnnotation!);
+      }
 
       if (_puckAnnotation == null) {
         _puckAnnotation = await _puckManager!.create(
           CircleAnnotationOptions(
             geometry: point,
             circleRadius: 8.5,
-            circleColor: fillColor,
+            circleColor: dotColor,
             circleStrokeColor: Colors.white.toARGB32(),
-            circleStrokeWidth: 2.5,
+            circleStrokeWidth: 3.0,
           ),
         );
       } else {
         _puckAnnotation!
           ..geometry = point
-          ..circleColor = fillColor;
+          ..circleColor = dotColor;
         await _puckManager!.update(_puckAnnotation!);
       }
     } catch (e) {
@@ -211,6 +310,163 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
     } finally {
       _isUpdatingPuck = false;
     }
+  }
+
+  Future<bool> _updateRouteAndDestinationOverlay(
+    TelemetryState telemetryState, {
+    bool fitCameraIfChanged = false,
+  }) async {
+    final map = _mapboxMap;
+    if (map == null || _isUpdatingRouteOverlay) return false;
+
+    _isUpdatingRouteOverlay = true;
+    bool didFitCamera = false;
+    try {
+      await _ensureAnnotationManagers(map);
+
+      final route = telemetryState.activeRoute;
+      if (route != null && route.coordinates.length >= 2) {
+        final line = LineString(
+          coordinates: route.coordinates
+              .map((pt) => Position(pt.longitude, pt.latitude))
+              .toList(),
+        );
+        final casingColor = telemetryState.isOffRoute
+            ? const Color(0xFFB45309).toARGB32()
+            : _googleBlueCasing.toARGB32();
+        final coreColor = telemetryState.isOffRoute
+            ? AppTheme.warningColor.toARGB32()
+            : _googleBlueCore.toARGB32();
+
+        if (_routeCasingAnnotation == null) {
+          _routeCasingAnnotation = await _routeCasingManager!.create(
+            PolylineAnnotationOptions(
+              geometry: line,
+              lineColor: casingColor,
+              lineWidth: 9.0,
+              lineOpacity: 0.95,
+            ),
+          );
+        } else {
+          _routeCasingAnnotation!
+            ..geometry = line
+            ..lineColor = casingColor;
+          await _routeCasingManager!.update(_routeCasingAnnotation!);
+        }
+
+        if (_routeLineAnnotation == null) {
+          _routeLineAnnotation = await _routeLineManager!.create(
+            PolylineAnnotationOptions(
+              geometry: line,
+              lineColor: coreColor,
+              lineWidth: 5.5,
+              lineOpacity: 1.0,
+            ),
+          );
+        } else {
+          _routeLineAnnotation!
+            ..geometry = line
+            ..lineColor = coreColor;
+          await _routeLineManager!.update(_routeLineAnnotation!);
+        }
+
+        if (fitCameraIfChanged &&
+            _lastFittedRouteGeometryJson != route.geometryJson) {
+          _lastFittedRouteGeometryJson = route.geometryJson;
+          final fitPoints = <Point>[
+            if (telemetryState.displayFix != null)
+              Point(
+                coordinates: Position(
+                  telemetryState.displayFix!.longitude,
+                  telemetryState.displayFix!.latitude,
+                ),
+              ),
+            ...route.coordinates.map(
+              (pt) => Point(coordinates: Position(pt.longitude, pt.latitude)),
+            ),
+          ];
+          try {
+            final fittedCamera = await map.cameraForCoordinatesPadding(
+              fitPoints,
+              CameraOptions(),
+              MbxEdgeInsets(top: 64, left: 48, bottom: 52, right: 48),
+              16.0,
+              null,
+            );
+            await map.flyTo(
+              fittedCamera,
+              MapAnimationOptions(duration: 650),
+            );
+            didFitCamera = true;
+          } catch (e) {
+            debugPrint('Route camera fit skipped: $e');
+          }
+        }
+      } else {
+        _lastFittedRouteGeometryJson = null;
+        if (_routeLineAnnotation != null && _routeLineManager != null) {
+          await _routeLineManager!.delete(_routeLineAnnotation!);
+          _routeLineAnnotation = null;
+        }
+        if (_routeCasingAnnotation != null && _routeCasingManager != null) {
+          await _routeCasingManager!.delete(_routeCasingAnnotation!);
+          _routeCasingAnnotation = null;
+        }
+      }
+
+      final dest = telemetryState.selectedDestination;
+      if (dest != null) {
+        final pinPoint = Point(
+          coordinates: Position(dest.longitude, dest.latitude),
+        );
+        if (_destinationPinAnnotation == null) {
+          _destinationPinAnnotation = await _destinationPinManager!.create(
+            CircleAnnotationOptions(
+              geometry: pinPoint,
+              circleRadius: 11.5,
+              circleColor: _googleRedPin.toARGB32(),
+              circleStrokeColor: Colors.white.toARGB32(),
+              circleStrokeWidth: 3.0,
+            ),
+          );
+        } else {
+          _destinationPinAnnotation!.geometry = pinPoint;
+          await _destinationPinManager!.update(_destinationPinAnnotation!);
+        }
+
+        if (_destinationInnerDotAnnotation == null) {
+          _destinationInnerDotAnnotation =
+              await _destinationInnerDotManager!.create(
+            CircleAnnotationOptions(
+              geometry: pinPoint,
+              circleRadius: 3.8,
+              circleColor: Colors.white.toARGB32(),
+            ),
+          );
+        } else {
+          _destinationInnerDotAnnotation!.geometry = pinPoint;
+          await _destinationInnerDotManager!
+              .update(_destinationInnerDotAnnotation!);
+        }
+      } else {
+        if (_destinationInnerDotAnnotation != null &&
+            _destinationInnerDotManager != null) {
+          await _destinationInnerDotManager!
+              .delete(_destinationInnerDotAnnotation!);
+          _destinationInnerDotAnnotation = null;
+        }
+        if (_destinationPinAnnotation != null &&
+            _destinationPinManager != null) {
+          await _destinationPinManager!.delete(_destinationPinAnnotation!);
+          _destinationPinAnnotation = null;
+        }
+      }
+    } catch (e) {
+      debugPrint('Failed updating route overlay: $e');
+    } finally {
+      _isUpdatingRouteOverlay = false;
+    }
+    return didFitCamera;
   }
 
   @override
@@ -229,8 +485,16 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
           prev?.isWeakSignal != next.isWeakSignal;
       final reengagedFollow =
           !(prev?.isAutoFollowingCamera ?? true) && next.isAutoFollowingCamera;
+      final routeChanged =
+          prev?.activeRoute?.geometryJson != next.activeRoute?.geometryJson ||
+          prev?.currentRouteVersion != next.currentRouteVersion ||
+          prev?.isOffRoute != next.isOffRoute ||
+          prev?.selectedDestination?.latitude !=
+              next.selectedDestination?.latitude ||
+          prev?.selectedDestination?.longitude !=
+              next.selectedDestination?.longitude;
 
-      if (fixChanged || reengagedFollow) {
+      if (fixChanged || reengagedFollow || routeChanged) {
         unawaited(
           _syncMapToState(
             next,
@@ -238,6 +502,12 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
             forceCameraMove: reengagedFollow,
           ),
         );
+      }
+
+      if ((prev?.searchSuggestions.isEmpty ?? true) &&
+          next.searchSuggestions.isNotEmpty &&
+          _searchFocusNode.hasFocus) {
+        _scrollSearchCardIntoView();
       }
     });
 
@@ -364,11 +634,16 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
       headerChipType = StatusChipType.neutral;
     }
 
-    final bottomPadding = MediaQuery.viewPaddingOf(context).bottom + 124.0;
+    final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
+    final bottomPadding = viewInsetsBottom > 0
+        ? viewInsetsBottom + 24.0
+        : MediaQuery.viewPaddingOf(context).bottom + 124.0;
 
     return Scaffold(
       backgroundColor: AppTheme.backgroundColor,
       body: SingleChildScrollView(
+        controller: _scrollController,
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         physics: const BouncingScrollPhysics(),
         padding: EdgeInsets.only(bottom: bottomPadding),
         child: Column(
@@ -396,6 +671,12 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                     context: context,
                     telemetryState: telemetryState,
                     isEmergencyActive: isEmergencyActive,
+                    isUrdu: isUrdu,
+                  ),
+                  const SizedBox(height: AppTheme.spacingMedium),
+                  _buildDestinationSearchCard(
+                    context: context,
+                    telemetryState: telemetryState,
                     isUrdu: isUrdu,
                   ),
                   const SizedBox(height: AppTheme.spacingMedium),
@@ -874,8 +1155,74 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
             const SizedBox(height: 10),
             Align(alignment: Alignment.centerLeft, child: readinessAction),
           ],
+          if (telemetryState.isOffRoute && telemetryState.isTrackingActive) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppTheme.warningColor.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.alt_route_rounded,
+                    size: 16,
+                    color: AppTheme.warningColor,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      AppStrings.get(isUrdu, 'off_route_local_tracking'),
+                      style: AppTheme.captionStyle.copyWith(
+                        color: AppTheme.textPrimary,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (telemetryState.isNearDestination &&
+              telemetryState.selectedDestination != null &&
+              (telemetryState.isTrackingActive ||
+                  telemetryState.isTrackingPaused)) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppTheme.pakistanGreen.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+                border: Border.all(
+                  color: AppTheme.pakistanGreen.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.flag_rounded,
+                    size: 18,
+                    color: AppTheme.pakistanGreen,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      AppStrings.get(isUrdu, 'arrival_prompt'),
+                      style: AppTheme.captionStyle.copyWith(
+                        color: AppTheme.textPrimary,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
-          if (telemetryState.isTrackingActive)
+          if (telemetryState.isTrackingActive) ...[
             Row(
               children: [
                 Expanded(
@@ -898,8 +1245,21 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                   ),
                 ),
               ],
-            )
-          else if (telemetryState.isTrackingPaused)
+            ),
+            if (telemetryState.selectedDestination != null) ...[
+              const SizedBox(height: 8),
+              ElevatedButton.icon(
+                onPressed: notifier.completeTrip,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.pakistanGreen,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 11),
+                ),
+                icon: const Icon(Icons.check_circle_rounded, size: 18),
+                label: Text(AppStrings.get(isUrdu, 'complete_trip')),
+              ),
+            ],
+          ] else if (telemetryState.isTrackingPaused) ...[
             Row(
               children: [
                 Expanded(
@@ -922,8 +1282,21 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                   ),
                 ),
               ],
-            )
-          else
+            ),
+            if (telemetryState.selectedDestination != null) ...[
+              const SizedBox(height: 8),
+              ElevatedButton.icon(
+                onPressed: notifier.completeTrip,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.pakistanGreen,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 11),
+                ),
+                icon: const Icon(Icons.check_circle_rounded, size: 18),
+                label: Text(AppStrings.get(isUrdu, 'complete_trip')),
+              ),
+            ],
+          ] else
             ElevatedButton.icon(
               onPressed: notifier.startTracking,
               style: ElevatedButton.styleFrom(
@@ -934,6 +1307,241 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
               icon: const Icon(Icons.play_arrow_rounded, size: 20),
               label: Text(AppStrings.get(isUrdu, 'start_trip')),
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDestinationSearchCard({
+    required BuildContext context,
+    required TelemetryState telemetryState,
+    required bool isUrdu,
+  }) {
+    final notifier = ref.read(telemetryControllerProvider.notifier);
+    final selected = telemetryState.selectedDestination;
+    final suggestions = telemetryState.searchSuggestions;
+    final route = telemetryState.activeRoute;
+    final remainingDist =
+        telemetryState.remainingRouteDistanceMeters ?? route?.distanceMeters;
+    final remainingSec =
+        telemetryState.remainingRouteDurationSeconds ?? route?.durationSeconds;
+
+    String? routeSummaryText;
+    if (telemetryState.isCalculatingRoute) {
+      routeSummaryText = AppStrings.get(isUrdu, 'calculating_route');
+    } else if (route != null && remainingDist != null && remainingSec != null) {
+      final distText = remainingDist >= 1000
+          ? '${(remainingDist / 1000).toStringAsFixed(1)} km'
+          : '${remainingDist.round()} m';
+      final etaMin = (remainingSec / 60).ceil().clamp(1, 999);
+      final verSuffix = telemetryState.currentRouteVersion > 0
+          ? ' • v${telemetryState.currentRouteVersion}'
+          : '';
+      routeSummaryText =
+          '$distText • $etaMin min (${AppStrings.get(isUrdu, 'route_eta')})$verSuffix';
+    } else if (telemetryState.routeNoticeKey != null) {
+      routeSummaryText = AppStrings.get(isUrdu, telemetryState.routeNoticeKey!);
+    }
+
+    return Container(
+      key: _searchCardKey,
+      padding: const EdgeInsets.all(AppTheme.spacingMedium),
+      decoration: BoxDecoration(
+        color: AppTheme.surfaceColor,
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+        boxShadow: AppTheme.premiumShadow,
+        border: Border.all(
+          color: AppTheme.pakistanGreen.withValues(alpha: 0.2),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: _searchController,
+            focusNode: _searchFocusNode,
+            textInputAction: TextInputAction.search,
+            onChanged: notifier.searchDestinations,
+            decoration: InputDecoration(
+              hintText: AppStrings.get(isUrdu, 'search_destination_hint'),
+              hintStyle: AppTheme.captionStyle.copyWith(fontSize: 12.5),
+              prefixIcon: const Icon(
+                Icons.search_rounded,
+                color: AppTheme.pakistanGreen,
+                size: 20,
+              ),
+              suffixIcon: (telemetryState.isSearchingDestination ||
+                      telemetryState.isCalculatingRoute)
+                  ? const Padding(
+                      padding: EdgeInsets.all(12),
+                      child: SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    )
+                  : ((_searchController.text.isNotEmpty || selected != null)
+                      ? IconButton(
+                          tooltip: AppStrings.get(isUrdu, 'clear_destination'),
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                          onPressed: () {
+                            _searchController.clear();
+                            notifier.clearSearchSuggestions();
+                            if (selected != null) {
+                              unawaited(notifier.setOrChangeDestination(null));
+                            }
+                          },
+                        )
+                      : null),
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 10,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+              ),
+            ),
+          ),
+          if (suggestions.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 200),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: suggestions.length,
+                separatorBuilder: (_, __) => const Divider(height: 1),
+                itemBuilder: (context, index) {
+                  final item = suggestions[index];
+                  return InkWell(
+                    onTap: () {
+                      _searchFocusNode.unfocus();
+                      _searchController.text = item.name;
+                      unawaited(notifier.selectDestinationSuggestion(item));
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 8,
+                        horizontal: 4,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            item.isOfflineResult
+                                ? Icons.place_outlined
+                                : Icons.place_rounded,
+                            size: 18,
+                            color: item.isOfflineResult
+                                ? AppTheme.textSecondary
+                                : AppTheme.pakistanGreen,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  item.name,
+                                  style: AppTheme.bodyStyle.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                if (item.displaySubtitle.isNotEmpty)
+                                  Text(
+                                    item.displaySubtitle,
+                                    style: AppTheme.captionStyle.copyWith(
+                                      fontSize: 11,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                              ],
+                            ),
+                          ),
+                          if (item.isOfflineResult) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppTheme.textSecondary
+                                    .withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                AppStrings.get(isUrdu, 'offline_search_result'),
+                                style: AppTheme.captionStyle.copyWith(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ] else if (selected != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppTheme.backgroundColor,
+                borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+                border: Border.all(
+                  color: AppTheme.pakistanGreen.withValues(alpha: 0.25),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.flag_rounded,
+                    size: 18,
+                    color: AppTheme.pakistanGreen,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          selected.displayLabel,
+                          style: AppTheme.captionStyle.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.textPrimary,
+                            fontSize: 12.5,
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (routeSummaryText != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            routeSummaryText,
+                            style: AppTheme.captionStyle.copyWith(
+                              fontSize: 11,
+                              color: telemetryState.routeNoticeKey != null
+                                  ? AppTheme.warningColor
+                                  : AppTheme.pakistanGreen,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );

@@ -136,6 +136,7 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
     double? originLng,
     double? destinationLat,
     double? destinationLng,
+    String? destinationLabel,
   }) async {
     final db = await _database.database;
     final nowUtc = DateTime.now().toUtc();
@@ -153,6 +154,7 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
       originLng: startLng,
       destinationLat: destinationLat,
       destinationLng: destinationLng,
+      destinationLabel: destinationLabel,
       currentRouteVersion: 0,
       offlinePackageId: offlinePackageId,
       createdAtUtc: nowUtc,
@@ -414,6 +416,7 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
     LocationFix? fix,
     String? oldValue,
     String? newValue,
+    String? destinationLabel,
   }) async {
     final db = await _database.database;
     final nowUtc = DateTime.now().toUtc();
@@ -435,6 +438,7 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
       final existingTrip = TripRecord.fromMap(existingRows.first);
       final prevVersion = existingTrip.currentRouteVersion;
       final nextVersion = prevVersion + 1;
+      final nextDestLabel = destinationLabel ?? existingTrip.destinationLabel;
 
       insertedRoute = TripRouteRecord(
         routeId: _uuid.v4(),
@@ -467,6 +471,7 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
           'current_route_version': nextVersion,
           'destination_lat': destinationLat,
           'destination_lng': destinationLng,
+          'destination_label': nextDestLabel,
           'updated_at_utc': nowUtc.toIso8601String(),
         },
         where: 'trip_id = ?',
@@ -484,7 +489,7 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
         originLabel: existingTrip.originLabel,
         destinationLat: destinationLat,
         destinationLng: destinationLng,
-        destinationLabel: existingTrip.destinationLabel,
+        destinationLabel: nextDestLabel,
         currentRouteVersion: nextVersion,
         offlinePackageId: existingTrip.offlinePackageId,
         createdAtUtc: existingTrip.createdAtUtc,
@@ -529,6 +534,103 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
     });
 
     return insertedRoute;
+  }
+
+  @override
+  Future<TripRecord?> clearTripDestination({
+    required String tripId,
+    required String ownerUserId,
+    LocationFix? fix,
+    String? oldValue,
+    DateTime? occurredAtUtc,
+  }) async {
+    final db = await _database.database;
+    final nowUtc = DateTime.now().toUtc();
+    final eventTimeUtc = (occurredAtUtc ?? nowUtc).toUtc();
+
+    TripRecord? updatedTrip;
+    await db.transaction((txn) async {
+      final existingRows = await txn.query(
+        'trips',
+        where: 'trip_id = ?',
+        whereArgs: [tripId],
+        limit: 1,
+      );
+      if (existingRows.isEmpty) return;
+
+      final existingTrip = TripRecord.fromMap(existingRows.first);
+      await txn.update(
+        'trips',
+        {
+          'destination_lat': null,
+          'destination_lng': null,
+          'destination_label': null,
+          'updated_at_utc': nowUtc.toIso8601String(),
+        },
+        where: 'trip_id = ?',
+        whereArgs: [tripId],
+      );
+
+      updatedTrip = TripRecord(
+        tripId: existingTrip.tripId,
+        ownerUserId: existingTrip.ownerUserId,
+        status: existingTrip.status,
+        startedAtUtc: existingTrip.startedAtUtc,
+        endedAtUtc: existingTrip.endedAtUtc,
+        originLat: existingTrip.originLat,
+        originLng: existingTrip.originLng,
+        originLabel: existingTrip.originLabel,
+        destinationLat: null,
+        destinationLng: null,
+        destinationLabel: null,
+        currentRouteVersion: existingTrip.currentRouteVersion,
+        offlinePackageId: existingTrip.offlinePackageId,
+        createdAtUtc: existingTrip.createdAtUtc,
+        updatedAtUtc: nowUtc,
+      );
+
+      await _insertOutboxRecord(
+        txn,
+        entityType: OutboxEntityType.trip,
+        entityId: updatedTrip!.tripId,
+        tripId: tripId,
+        payload: updatedTrip!.toOutboxPayload(operation: 'update'),
+        timestampUtc: nowUtc,
+      );
+
+      final event = TripEventRecord(
+        eventId: _uuid.v4(),
+        tripId: tripId,
+        ownerUserId: ownerUserId,
+        eventType: TripEventType.destinationChanged,
+        occurredAtUtc: eventTimeUtc,
+        latitude: fix?.latitude,
+        longitude: fix?.longitude,
+        placeLabel: null,
+        labelSource: 'unresolved',
+        oldValue: oldValue ?? existingTrip.destinationLabel ?? 'destination',
+        newValue: 'cleared',
+        routeVersionBefore: existingTrip.currentRouteVersion > 0
+            ? existingTrip.currentRouteVersion
+            : null,
+        routeVersionAfter: existingTrip.currentRouteVersion > 0
+            ? existingTrip.currentRouteVersion
+            : null,
+        syncStatus: SyncOutboxStatus.pending,
+      );
+
+      await txn.insert('trip_events', event.toMap());
+      await _insertOutboxRecord(
+        txn,
+        entityType: OutboxEntityType.tripEvent,
+        entityId: event.eventId,
+        tripId: tripId,
+        payload: event.toOutboxPayload(),
+        timestampUtc: nowUtc,
+      );
+    });
+
+    return updatedTrip;
   }
 
   @override

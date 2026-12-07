@@ -5,14 +5,20 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/logging/app_logger.dart';
+import '../domain/models/emergency_status.dart';
 import '../domain/models/location_fix.dart';
 import '../domain/models/place_label.dart';
+import '../domain/models/routing_models.dart';
 import '../domain/models/sync_models.dart';
 import '../domain/models/telemetry_record.dart';
 import '../domain/models/tracking_persistence_models.dart';
 import '../domain/repositories/tracking_persistence_repository.dart';
+import '../domain/services/destination_search_service.dart';
 import '../domain/services/location_service.dart';
 import '../domain/services/reverse_geocoding_service.dart';
+import '../domain/services/route_calculation_service.dart';
+import '../domain/services/route_deviation_detector.dart';
+import 'emergency_controller.dart';
 import 'locale_controller.dart';
 import 'providers.dart';
 import 'sync_worker.dart';
@@ -47,6 +53,19 @@ class TelemetryState {
   final DateTime? lastSyncedAtUtc;
   final String? lastSyncError;
 
+  // Batch 9 & 10 destination search, routing, deviation & arrival
+  final SelectedDestination? selectedDestination;
+  final CalculatedRouteResult? activeRoute;
+  final int currentRouteVersion;
+  final bool isCalculatingRoute;
+  final bool isOffRoute;
+  final String? routeNoticeKey;
+  final bool isNearDestination;
+  final double? remainingRouteDistanceMeters;
+  final double? remainingRouteDurationSeconds;
+  final List<DestinationSuggestion> searchSuggestions;
+  final bool isSearchingDestination;
+
   TelemetryState({
     this.networkStatus = NetworkStatus.online,
     this.records = const [],
@@ -70,6 +89,17 @@ class TelemetryState {
     this.syncRunStatus = SyncRunStatus.idle,
     this.lastSyncedAtUtc,
     this.lastSyncError,
+    this.selectedDestination,
+    this.activeRoute,
+    this.currentRouteVersion = 0,
+    this.isCalculatingRoute = false,
+    this.isOffRoute = false,
+    this.routeNoticeKey,
+    this.isNearDestination = false,
+    this.remainingRouteDistanceMeters,
+    this.remainingRouteDurationSeconds,
+    this.searchSuggestions = const [],
+    this.isSearchingDestination = false,
   }) : lastUpdate = lastUpdate ?? DateTime.now();
 
   int get pendingSyncCount => pendingOutboxCount;
@@ -121,6 +151,21 @@ class TelemetryState {
     DateTime? lastSyncedAtUtc,
     String? lastSyncError,
     bool clearLastSyncError = false,
+    SelectedDestination? selectedDestination,
+    bool clearSelectedDestination = false,
+    CalculatedRouteResult? activeRoute,
+    bool clearActiveRoute = false,
+    int? currentRouteVersion,
+    bool? isCalculatingRoute,
+    bool? isOffRoute,
+    String? routeNoticeKey,
+    bool clearRouteNoticeKey = false,
+    bool? isNearDestination,
+    double? remainingRouteDistanceMeters,
+    double? remainingRouteDurationSeconds,
+    bool clearRemainingMetrics = false,
+    List<DestinationSuggestion>? searchSuggestions,
+    bool? isSearchingDestination,
   }) {
     return TelemetryState(
       networkStatus: networkStatus ?? this.networkStatus,
@@ -154,6 +199,27 @@ class TelemetryState {
       lastSyncedAtUtc: lastSyncedAtUtc ?? this.lastSyncedAtUtc,
       lastSyncError:
           clearLastSyncError ? null : (lastSyncError ?? this.lastSyncError),
+      selectedDestination: clearSelectedDestination
+          ? null
+          : (selectedDestination ?? this.selectedDestination),
+      activeRoute: clearActiveRoute ? null : (activeRoute ?? this.activeRoute),
+      currentRouteVersion: currentRouteVersion ?? this.currentRouteVersion,
+      isCalculatingRoute: isCalculatingRoute ?? this.isCalculatingRoute,
+      isOffRoute: isOffRoute ?? this.isOffRoute,
+      routeNoticeKey: clearRouteNoticeKey
+          ? null
+          : (routeNoticeKey ?? this.routeNoticeKey),
+      isNearDestination: isNearDestination ?? this.isNearDestination,
+      remainingRouteDistanceMeters: clearRemainingMetrics
+          ? null
+          : (remainingRouteDistanceMeters ?? this.remainingRouteDistanceMeters),
+      remainingRouteDurationSeconds: clearRemainingMetrics
+          ? null
+          : (remainingRouteDurationSeconds ??
+              this.remainingRouteDurationSeconds),
+      searchSuggestions: searchSuggestions ?? this.searchSuggestions,
+      isSearchingDestination:
+          isSearchingDestination ?? this.isSearchingDestination,
     );
   }
 }
@@ -190,16 +256,24 @@ class TelemetryController extends StateNotifier<TelemetryState> {
   bool _hasCompletedInitialConnectivityCheck = false;
   bool _disposed = false;
   final Set<String> _inFlightEventGeocodes = <String>{};
+  final RouteDeviationDetector _deviationTracker = RouteDeviationDetector();
+  Timer? _searchDebounceTimer;
+  bool _isHandlingReroute = false;
+  String? _lastRecordedSosEmergencyId;
 
   late final TrackingPersistenceRepository _persistence;
   late final ReverseGeocodingService _reverseGeocoding;
   late final SyncWorker _syncWorker;
+  late final DestinationSearchService _destinationSearch;
+  late final RouteCalculationService _routeCalculator;
 
   TelemetryController(this._ref, {TelemetryState? initialState})
       : super(initialState ?? TelemetryState()) {
     _persistence = _ref.read(trackingPersistenceRepositoryProvider);
     _reverseGeocoding = _ref.read(reverseGeocodingServiceProvider);
     _syncWorker = _ref.read(syncWorkerProvider);
+    _destinationSearch = _ref.read(destinationSearchServiceProvider);
+    _routeCalculator = _ref.read(routeCalculationServiceProvider);
     _init();
   }
 
@@ -231,8 +305,33 @@ class TelemetryController extends StateNotifier<TelemetryState> {
   Future<void> _init() async {
     _initConnectivity();
     _initLocationStreams();
+    _initEmergencyHook();
     await refreshLocationReadiness();
     await _reconcileAndRestorePersistence();
+  }
+
+  void _initEmergencyHook() {
+    try {
+      _ref.listen<EmergencyState>(emergencyControllerProvider, (prev, next) {
+        final active = next.activeEmergency;
+        if (active == null) return;
+        final status = active.status;
+        final prevStatus = prev?.activeEmergency?.status;
+        final isActivatedNow = status == EmergencyStatus.emergencyActivated ||
+            status == EmergencyStatus.sending ||
+            status == EmergencyStatus.sent ||
+            status == EmergencyStatus.offlinePending;
+        final wasInactive = prevStatus == null ||
+            prevStatus == EmergencyStatus.idle ||
+            prevStatus == EmergencyStatus.triggerDetected ||
+            prevStatus == EmergencyStatus.awaitingConfirmation;
+        if (isActivatedNow && wasInactive) {
+          unawaited(recordSosActivationEvent(emergencyId: active.emergencyId));
+        }
+      });
+    } catch (_) {
+      // Safe fallback in isolated test scopes.
+    }
   }
 
   Future<void> _reconcileAndRestorePersistence() async {
@@ -258,12 +357,50 @@ class TelemetryController extends StateNotifier<TelemetryState> {
         double restoredDistanceMeters = 0.0;
         LocationFix? restoredLatestFix;
         LocationFix? restoredAccurateFix;
+        SelectedDestination? restoredDestination;
+        CalculatedRouteResult? restoredRoute;
+        int restoredRouteVersion = 0;
 
         if (readiness.isServiceRunning) {
           final openTrip = await _persistence.getOpenTrip();
           if (openTrip != null) {
             restoredTripId = openTrip.tripId;
             restoredOwnerId = openTrip.ownerUserId;
+            restoredRouteVersion = openTrip.currentRouteVersion;
+            if (openTrip.destinationLat != null &&
+                openTrip.destinationLng != null) {
+              final label = openTrip.destinationLabel?.trim();
+              restoredDestination = SelectedDestination(
+                name: (label != null && label.isNotEmpty)
+                    ? label
+                    : 'Destination',
+                displayLabel: (label != null && label.isNotEmpty)
+                    ? label
+                    : 'Destination',
+                latitude: openTrip.destinationLat!,
+                longitude: openTrip.destinationLng!,
+              );
+              final tripDetails =
+                  await _persistence.getTripDetails(openTrip.tripId);
+              final latestRoute =
+                  (tripDetails != null && tripDetails.routes.isNotEmpty)
+                      ? tripDetails.routes.last
+                      : null;
+              if (latestRoute != null) {
+                final coords = CalculatedRouteResult.decodeGeometryCoordinates(
+                  latestRoute.geometryJson,
+                );
+                if (coords.length >= 2) {
+                  restoredRoute = CalculatedRouteResult(
+                    coordinates: coords,
+                    geometryJson: latestRoute.geometryJson,
+                    distanceMeters: latestRoute.distanceMeters,
+                    durationSeconds: latestRoute.durationSeconds,
+                    routerOrigin: latestRoute.routerOrigin,
+                  );
+                }
+              }
+            }
             final points =
                 await _persistence.getTrackPointsForTrip(openTrip.tripId);
             restoredPointCount = points.length;
@@ -314,6 +451,16 @@ class TelemetryController extends StateNotifier<TelemetryState> {
               restoredDisplayFix?.formattedCoordinates ?? state.currentLocation,
           pendingOutboxCount: pendingCount,
           tripHistory: history,
+          selectedDestination: restoredDestination ?? state.selectedDestination,
+          activeRoute: restoredRoute ?? state.activeRoute,
+          currentRouteVersion: restoredRouteVersion > 0
+              ? restoredRouteVersion
+              : state.currentRouteVersion,
+          remainingRouteDistanceMeters:
+              restoredRoute?.distanceMeters ?? state.remainingRouteDistanceMeters,
+          remainingRouteDurationSeconds:
+              restoredRoute?.durationSeconds ??
+                  state.remainingRouteDurationSeconds,
         );
 
         if (restoredDisplayFix != null) {
@@ -375,6 +522,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
   @override
   void dispose() {
     _disposed = true;
+    _searchDebounceTimer?.cancel();
     _connectivitySubscription?.cancel();
     _locationSubscription?.cancel();
     _readinessSubscription?.cancel();
@@ -493,6 +641,9 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     final packageId =
         _ref.read(activeOfflinePackageResolverProvider)(state.displayFix);
     final initialFix = state.displayFix;
+    final preDest = state.selectedDestination;
+    final preRoute = state.activeRoute;
+    _deviationTracker.reset();
 
     late final TripRecord createdTrip;
     try {
@@ -501,6 +652,9 @@ class TelemetryController extends StateNotifier<TelemetryState> {
           ownerUserId: ownerUserId,
           initialFix: initialFix,
           offlinePackageId: packageId,
+          destinationLat: preDest?.latitude,
+          destinationLng: preDest?.longitude,
+          destinationLabel: preDest?.displayLabel,
         );
         return trip;
       });
@@ -520,6 +674,8 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       sessionDistanceMeters: 0.0,
       fixesRecordedCount: 0,
       isAutoFollowingCamera: true,
+      isOffRoute: false,
+      isNearDestination: false,
     );
 
     final started = await _locationService.startTrackingService();
@@ -549,6 +705,32 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       );
       await refreshPersistenceSummary();
       return false;
+    }
+
+    if (preDest != null && preRoute != null && preRoute.coordinates.isNotEmpty) {
+      final originPt = preRoute.coordinates.first;
+      final inserted = await _enqueueDbWrite(() {
+        return _persistence.appendRouteSnapshotAndEvent(
+          tripId: createdTrip.tripId,
+          ownerUserId: ownerUserId,
+          eventType: TripEventType.destinationChanged,
+          originLat: initialFix?.latitude ?? originPt.latitude,
+          originLng: initialFix?.longitude ?? originPt.longitude,
+          destinationLat: preDest.latitude,
+          destinationLng: preDest.longitude,
+          destinationLabel: preDest.displayLabel,
+          geometryJson: preRoute.geometryJson,
+          distanceMeters: preRoute.distanceMeters,
+          durationSeconds: preRoute.durationSeconds,
+          routerOrigin: preRoute.routerOrigin,
+          fix: initialFix,
+          oldValue: 'none',
+          newValue: preDest.displayLabel,
+        );
+      });
+      if (mounted) {
+        state = state.copyWith(currentRouteVersion: inserted.versionNo);
+      }
     }
 
     await refreshPersistenceSummary();
@@ -655,6 +837,23 @@ class TelemetryController extends StateNotifier<TelemetryState> {
   }
 
   Future<bool> stopTracking() async {
+    return _finishTripWithStatus(
+      nextStatus: TripStatus.stopped,
+      eventType: TripEventType.tripStopped,
+    );
+  }
+
+  Future<bool> completeTrip() async {
+    return _finishTripWithStatus(
+      nextStatus: TripStatus.completed,
+      eventType: TripEventType.tripCompleted,
+    );
+  }
+
+  Future<bool> _finishTripWithStatus({
+    required TripStatus nextStatus,
+    required TripEventType eventType,
+  }) async {
     final tripId = state.activeTripId;
     final ownerId = _activeOwnerUserId ?? 'local_anonymous';
     final finalFix = state.displayFix;
@@ -664,6 +863,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
 
     _lastDistanceFix = null;
     _activeOwnerUserId = null;
+    _deviationTracker.reset();
     final readiness = await _locationService.checkReadiness();
     if (!mounted) return false;
 
@@ -675,6 +875,14 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       readiness: stoppedReadiness,
       clearActiveTripId: true,
       trackingStatus: _deriveStatusFromReadiness(stoppedReadiness),
+      clearSelectedDestination: true,
+      clearActiveRoute: true,
+      currentRouteVersion: 0,
+      isOffRoute: false,
+      isNearDestination: false,
+      clearRouteNoticeKey: true,
+      clearRemainingMetrics: true,
+      searchSuggestions: const [],
     );
 
     if (tripId != null) {
@@ -682,20 +890,261 @@ class TelemetryController extends StateNotifier<TelemetryState> {
         await _persistence.transitionTripStatusAndEvent(
           tripId: tripId,
           ownerUserId: ownerId,
-          nextStatus: TripStatus.stopped,
-          eventType: TripEventType.tripStopped,
+          nextStatus: nextStatus,
+          eventType: eventType,
           fix: finalFix,
         );
       });
       await refreshPersistenceSummary();
-      await _geocodeLatestEventForTrip(tripId, TripEventType.tripStopped);
+      await _geocodeLatestEventForTrip(tripId, eventType);
       if (mounted && state.networkStatus != NetworkStatus.offline) {
         unawaited(syncPendingRecords());
       }
     }
 
-    AppLogger.info('Live GPS tracking stopped.');
+    AppLogger.info(
+      nextStatus == TripStatus.completed
+          ? 'Trip completed cleanly.'
+          : 'Live GPS tracking stopped.',
+    );
     return true;
+  }
+
+  void searchDestinations(String query) {
+    _searchDebounceTimer?.cancel();
+    final trimmed = query.trim();
+    if (trimmed.length < 2) {
+      state = state.copyWith(
+        searchSuggestions: const [],
+        isSearchingDestination: false,
+      );
+      return;
+    }
+
+    state = state.copyWith(isSearchingDestination: true);
+    _searchDebounceTimer = Timer(const Duration(milliseconds: 350), () async {
+      final fix = state.displayFix;
+      final results = await _destinationSearch.suggest(
+        query: trimmed,
+        proximityLat: fix?.latitude,
+        proximityLng: fix?.longitude,
+        limit: 6,
+      );
+      if (!mounted) return;
+      state = state.copyWith(
+        searchSuggestions: results,
+        isSearchingDestination: false,
+      );
+    });
+  }
+
+  void clearSearchSuggestions() {
+    _searchDebounceTimer?.cancel();
+    _destinationSearch.resetSession();
+    state = state.copyWith(
+      searchSuggestions: const [],
+      isSearchingDestination: false,
+    );
+  }
+
+  Future<bool> selectDestinationSuggestion(
+    DestinationSuggestion suggestion,
+  ) async {
+    state = state.copyWith(
+      searchSuggestions: const [],
+      isSearchingDestination: false,
+    );
+    final selected = await _destinationSearch.retrieve(suggestion);
+    if (!mounted) return false;
+    if (selected == null) {
+      state = state.copyWith(routeNoticeKey: 'destination_lookup_failed');
+      return false;
+    }
+    await setOrChangeDestination(selected);
+    return true;
+  }
+
+  Future<void> setOrChangeDestination(SelectedDestination? destination) async {
+    _deviationTracker.reset();
+    final tripId = state.activeTripId;
+    final ownerId = _activeOwnerUserId ?? 'local_anonymous';
+    final previousDestination = state.selectedDestination;
+
+    if (destination == null) {
+      state = state.copyWith(
+        clearSelectedDestination: true,
+        clearActiveRoute: true,
+        isOffRoute: false,
+        isNearDestination: false,
+        isCalculatingRoute: false,
+        clearRouteNoticeKey: true,
+        clearRemainingMetrics: true,
+      );
+      if (tripId != null) {
+        await _enqueueDbWrite(() async {
+          await _persistence.clearTripDestination(
+            tripId: tripId,
+            ownerUserId: ownerId,
+            fix: state.displayFix,
+            oldValue: previousDestination?.displayLabel,
+          );
+        });
+        await refreshPersistenceSummary();
+        await _geocodeLatestEventForTrip(
+          tripId,
+          TripEventType.destinationChanged,
+        );
+        if (mounted && state.networkStatus != NetworkStatus.offline) {
+          unawaited(syncPendingRecords());
+        }
+      }
+      return;
+    }
+
+    state = state.copyWith(
+      selectedDestination: destination,
+      isCalculatingRoute: true,
+      isOffRoute: false,
+      isNearDestination: false,
+      clearRouteNoticeKey: true,
+      searchSuggestions: const [],
+    );
+
+    LocationFix? originFix = state.displayFix;
+    originFix ??= await _locationService.getSingleFix();
+    if (!mounted) return;
+
+    CalculatedRouteResult? route;
+    if (originFix != null) {
+      final packageId =
+          _ref.read(activeOfflinePackageResolverProvider)(originFix);
+      route = await _routeCalculator.calculateRoute(
+        originLat: originFix.latitude,
+        originLng: originFix.longitude,
+        destLat: destination.latitude,
+        destLng: destination.longitude,
+        offlinePackageId: packageId,
+      );
+      if (!mounted) return;
+    }
+
+    if (route != null) {
+      final calculated = route;
+      state = state.copyWith(
+        selectedDestination: destination,
+        activeRoute: calculated,
+        isCalculatingRoute: false,
+        remainingRouteDistanceMeters: calculated.distanceMeters,
+        remainingRouteDurationSeconds: calculated.durationSeconds,
+        clearRouteNoticeKey: true,
+      );
+
+      if (tripId != null) {
+        final originLat = originFix?.latitude ?? calculated.coordinates.first.latitude;
+        final originLng = originFix?.longitude ?? calculated.coordinates.first.longitude;
+        final inserted = await _enqueueDbWrite(() {
+          return _persistence.appendRouteSnapshotAndEvent(
+            tripId: tripId,
+            ownerUserId: ownerId,
+            eventType: TripEventType.destinationChanged,
+            originLat: originLat,
+            originLng: originLng,
+            destinationLat: destination.latitude,
+            destinationLng: destination.longitude,
+            destinationLabel: destination.displayLabel,
+            geometryJson: calculated.geometryJson,
+            distanceMeters: calculated.distanceMeters,
+            durationSeconds: calculated.durationSeconds,
+            routerOrigin: calculated.routerOrigin,
+            fix: originFix,
+            oldValue: previousDestination?.displayLabel ?? 'none',
+            newValue: destination.displayLabel,
+          );
+        });
+        if (!mounted) return;
+        state = state.copyWith(currentRouteVersion: inserted.versionNo);
+        await refreshPersistenceSummary();
+        await _geocodeLatestEventForTrip(
+          tripId,
+          TripEventType.destinationChanged,
+        );
+        if (mounted && state.networkStatus != NetworkStatus.offline) {
+          unawaited(syncPendingRecords());
+        }
+      }
+      return;
+    }
+
+    // Route unavailable (e.g. offline without routing coverage): never block tracking!
+    state = state.copyWith(
+      selectedDestination: destination,
+      clearActiveRoute: true,
+      isCalculatingRoute: false,
+      clearRemainingMetrics: true,
+      routeNoticeKey: 'route_unavailable_offline',
+    );
+    if (tripId != null) {
+      await _enqueueDbWrite(() async {
+        await _persistence.appendTripEvent(
+          tripId: tripId,
+          ownerUserId: ownerId,
+          eventType: TripEventType.destinationChanged,
+          fix: originFix,
+          oldValue: previousDestination?.displayLabel ?? 'none',
+          newValue: destination.displayLabel,
+          routeVersionBefore: state.currentRouteVersion > 0
+              ? state.currentRouteVersion
+              : null,
+          routeVersionAfter: state.currentRouteVersion > 0
+              ? state.currentRouteVersion
+              : null,
+        );
+      });
+      await refreshPersistenceSummary();
+      await _geocodeLatestEventForTrip(
+        tripId,
+        TripEventType.destinationChanged,
+      );
+    }
+  }
+
+  Future<void> recordSosActivationEvent({required String emergencyId}) async {
+    if (!mounted) return;
+    if (_lastRecordedSosEmergencyId == emergencyId) return;
+    final tripId = state.activeTripId;
+    if (tripId == null) return;
+    if (!state.isTrackingActive && !state.isTrackingPaused) return;
+
+    _lastRecordedSosEmergencyId = emergencyId;
+    final ownerId = _activeOwnerUserId ?? 'local_anonymous';
+    final fix = state.displayFix ?? await _locationService.getSingleFix();
+    if (!mounted || state.activeTripId != tripId) return;
+
+    final created = await _enqueueDbWrite(() async {
+      final evt = await _persistence.appendTripEvent(
+        tripId: tripId,
+        ownerUserId: ownerId,
+        eventType: TripEventType.sosActivated,
+        fix: fix,
+        extraPayload: <String, dynamic>{'emergency_id': emergencyId},
+      );
+      final pending = await _persistence.countPendingOutbox();
+      final history = await _persistence.loadTripHistory(limit: 25);
+      if (mounted) {
+        state = state.copyWith(
+          pendingOutboxCount: pending,
+          tripHistory: history,
+        );
+      }
+      return evt;
+    });
+
+    if (created.latitude != null && created.longitude != null) {
+      await _resolveAndApplyEventLabel(created);
+    }
+    if (mounted && state.networkStatus != NetworkStatus.offline) {
+      unawaited(syncPendingRecords());
+    }
   }
 
   void pauseCameraAutoFollow() {
@@ -757,6 +1206,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       accumulateDistance: true,
       recordEntry: true,
     );
+    _evaluateRouteProgressAndDeviation(effectiveFix, tripId);
     unawaited(_maybeResolveLiveDisplayLabel(effectiveFix));
 
     if (tripId == null) return;
@@ -796,6 +1246,160 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       readiness: merged,
       trackingStatus: _deriveStatusFromReadiness(merged),
     );
+  }
+
+  void _evaluateRouteProgressAndDeviation(LocationFix fix, String? tripId) {
+    final route = state.activeRoute;
+    final destination = state.selectedDestination;
+    if (destination == null) return;
+
+    if (fix.accuracyMeters != null &&
+        fix.accuracyMeters! <= kWeakAccuracyThresholdMeters) {
+      final distToDest = RouteDeviationDetector.haversineMeters(
+        fix.latitude,
+        fix.longitude,
+        destination.latitude,
+        destination.longitude,
+      );
+      if (distToDest <= RouteDeviationDetector.arrivalRadiusMeters &&
+          !state.isNearDestination) {
+        state = state.copyWith(isNearDestination: true);
+      } else if (distToDest > RouteDeviationDetector.arrivalRadiusMeters &&
+          state.isNearDestination) {
+        state = state.copyWith(isNearDestination: false);
+      }
+
+      if (route != null && route.distanceMeters > 0) {
+        final ratio = (distToDest / route.distanceMeters).clamp(0.0, 1.0);
+        state = state.copyWith(
+          remainingRouteDistanceMeters: distToDest,
+          remainingRouteDurationSeconds: route.durationSeconds * ratio,
+        );
+      }
+    }
+
+    if (route == null || route.coordinates.isEmpty) return;
+
+    final evaluation = _deviationTracker.evaluateFix(
+      fix: fix,
+      routePolyline: route.coordinates,
+      destination: LatLngPoint(
+        latitude: destination.latitude,
+        longitude: destination.longitude,
+      ),
+      nowUtc: DateTime.now().toUtc(),
+    );
+    if (!evaluation.evaluated) return;
+
+    if (!evaluation.isOffRoute && state.isOffRoute && !_isHandlingReroute) {
+      state = state.copyWith(
+        isOffRoute: false,
+        clearRouteNoticeKey: state.routeNoticeKey == 'off_route_local_tracking',
+      );
+    }
+
+    if (evaluation.deviationConfirmed &&
+        tripId != null &&
+        !_isHandlingReroute) {
+      unawaited(
+        _handleRouteDeviationConfirmed(
+          tripId: tripId,
+          fix: fix,
+          destination: destination,
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleRouteDeviationConfirmed({
+    required String tripId,
+    required LocationFix fix,
+    required SelectedDestination destination,
+  }) async {
+    if (_isHandlingReroute || !mounted) return;
+    _isHandlingReroute = true;
+
+    final ownerId = _activeOwnerUserId ?? 'local_anonymous';
+    final prevVersion = state.currentRouteVersion;
+
+    try {
+      state = state.copyWith(isOffRoute: true);
+
+      await _enqueueDbWrite(() async {
+        await _persistence.appendTripEvent(
+          tripId: tripId,
+          ownerUserId: ownerId,
+          eventType: TripEventType.routeDeviation,
+          fix: fix,
+          routeVersionBefore: prevVersion > 0 ? prevVersion : null,
+          routeVersionAfter: prevVersion > 0 ? prevVersion : null,
+        );
+      });
+      await refreshPersistenceSummary();
+      await _geocodeLatestEventForTrip(tripId, TripEventType.routeDeviation);
+      if (!mounted || state.activeTripId != tripId) return;
+
+      final packageId = _ref.read(activeOfflinePackageResolverProvider)(fix);
+      final rerouted = await _routeCalculator.calculateRoute(
+        originLat: fix.latitude,
+        originLng: fix.longitude,
+        destLat: destination.latitude,
+        destLng: destination.longitude,
+        offlinePackageId: packageId,
+      );
+      if (!mounted || state.activeTripId != tripId) return;
+
+      if (rerouted != null) {
+        final insertedRoute = await _enqueueDbWrite(() {
+          return _persistence.appendRouteSnapshotAndEvent(
+            tripId: tripId,
+            ownerUserId: ownerId,
+            eventType: TripEventType.routeRecalculated,
+            originLat: fix.latitude,
+            originLng: fix.longitude,
+            destinationLat: destination.latitude,
+            destinationLng: destination.longitude,
+            destinationLabel: destination.displayLabel,
+            geometryJson: rerouted.geometryJson,
+            distanceMeters: rerouted.distanceMeters,
+            durationSeconds: rerouted.durationSeconds,
+            routerOrigin: rerouted.routerOrigin,
+            fix: fix,
+            oldValue: prevVersion > 0 ? 'v$prevVersion' : 'none',
+            newValue: 'v${prevVersion + 1}',
+          );
+        });
+        if (!mounted) return;
+        state = state.copyWith(
+          activeRoute: rerouted,
+          currentRouteVersion: insertedRoute.versionNo,
+          remainingRouteDistanceMeters: rerouted.distanceMeters,
+          remainingRouteDurationSeconds: rerouted.durationSeconds,
+          isOffRoute: false,
+          clearRouteNoticeKey: true,
+        );
+        await refreshPersistenceSummary();
+        await _geocodeLatestEventForTrip(
+          tripId,
+          TripEventType.routeRecalculated,
+        );
+        if (mounted && state.networkStatus != NetworkStatus.offline) {
+          unawaited(syncPendingRecords());
+        }
+      } else {
+        state = state.copyWith(
+          isOffRoute: true,
+          routeNoticeKey: 'off_route_local_tracking',
+        );
+        if (mounted && state.networkStatus != NetworkStatus.offline) {
+          unawaited(syncPendingRecords());
+        }
+      }
+    } catch (e) {
+      AppLogger.error('Route deviation handling failed', e);
+    } finally {
+      _isHandlingReroute = false;
+    }
   }
 
   void _applyFixToMemoryState(

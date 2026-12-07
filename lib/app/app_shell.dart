@@ -29,7 +29,8 @@ class _AppShellState extends ConsumerState<AppShell> {
   @override
   Widget build(BuildContext context) {
     final currentIndex = ref.watch(appShellIndexProvider);
-    
+    final isKeyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
+
     return Scaffold(
       extendBody: true, // Allows background to extend behind the floating nav
       drawer: const AuthenticatedDrawer(),
@@ -39,15 +40,16 @@ class _AppShellState extends ConsumerState<AppShell> {
             index: currentIndex,
             children: _screens,
           ),
-          Align(
-            alignment: Alignment.bottomCenter,
-            child: FloatingBottomNavigation(
-              currentIndex: currentIndex,
-              onTap: (index) {
-                ref.read(appShellIndexProvider.notifier).state = index;
-              },
+          if (!isKeyboardVisible)
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: FloatingBottomNavigation(
+                currentIndex: currentIndex,
+                onTap: (index) {
+                  ref.read(appShellIndexProvider.notifier).state = index;
+                },
+              ),
             ),
-          ),
         ],
       ),
     );
