@@ -189,6 +189,19 @@
   - [guardian_live_viewer_screen_test.dart](file:///d:/Project-RahbAR-FYP/test/presentation/guardian_live_viewer_screen_test.dart) & [home_live_share_test.dart](file:///d:/Project-RahbAR-FYP/test/presentation/home_live_share_test.dart) *(added)* — Widget tests covering all 4 Live Viewer states (`active`, `sos_override`, `paused_by_user`, `no_active_trip`) plus Home Live Share toggle & SOS override notice (fixed bounded `pump` for SOS animation and stubbed `resetStaleUploadingOutbox()` in `home_live_share_test.dart` for clean Batch 2A green verification).
 - **Verification:** `flutter analyze --no-pub` passed (`No issues found!`) and targeted Batch 2A Flutter tests ready for PowerShell verification.
 
+---
+
+## Entry #16 — Phase 2 Batch 2B / Task 1: Pure Dart Offline SOS SMS Codec, Signal Evaluator & Recipient Resolver (`feat/phase2b-offline-sms`)
+- **Branch:** `feat/phase2b-offline-sms`
+- **Implemented:**
+  - [offline_sms_packet.dart](file:///d:/Project-RahbAR-FYP/lib/domain/models/offline_sms_packet.dart) *(added)* — Sealed `OfflineSmsPacket` models (`OfflineSosLocationPacket`, `OfflineSosHistoryPacket`, `SmsTrailPoint`, `CellularSignalStatus`).
+  - [offline_sms_codec.dart](file:///d:/Project-RahbAR-FYP/lib/domain/services/offline_sms_codec.dart) *(added)* — Strict `<= 160` printable 7-bit ASCII encoder/decoder (`RHB|SOS|...` & `RHB|HIST|...`), progressively dropping oldest intermediate trail hops while keeping the latest coordinate and safely ignoring malformed/unrelated SMS.
+  - [cellular_signal_evaluator.dart](file:///d:/Project-RahbAR-FYP/lib/domain/services/cellular_signal_evaluator.dart) *(added)* — `0..4` signal classifier triggering once on downward `low`/`dropping` transition with 5-minute cooldown anti-spam.
+  - [sms_recipient_resolver.dart](file:///d:/Project-RahbAR-FYP/lib/domain/services/sms_recipient_resolver.dart) *(added)* — Phone normalizer (`03XX` → `+923XX`) and deduplicator across accepted guardians, non-RAHBAR contacts, and Command Center.
+  - [offline_sms_codec_test.dart](file:///d:/Project-RahbAR-FYP/test/domain/offline_sms_codec_test.dart) *(added)* — Unit tests covering round-trips, `<= 160` ASCII enforcement with Unicode & 10 trail hops, corrupted input handling, signal cooldowns, and recipient deduplication.
+- **Verification:** `flutter analyze --no-pub` passed on all newly added Dart files (`flutter test` pending PowerShell run).
+
+
 
 
 
