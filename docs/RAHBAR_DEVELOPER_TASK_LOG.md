@@ -236,6 +236,17 @@
   - [guardian_offline_sms_controller_test.dart](file:///d:/Project-RahbAR-FYP/test/application/guardian_offline_sms_controller_test.dart) *(added)* & [guardian_live_viewer_screen_test.dart](file:///d:/Project-RahbAR-FYP/test/presentation/guardian_live_viewer_screen_test.dart) — Added unit & widget tests verifying buffered + live ward SMS parsing, stranger SMS rejection, and live Offline SMS Mode UI/map updates.
 - **Verification:** `flutter analyze --no-pub` passed on all modified/added Dart files (including fix in `test/presentation/guardian_live_viewer_screen_test.dart` so offline `_ViewerFakeGuardianRepository.fetchOverview()` throws instead of overwriting `OfflineSmsRecipientCache` with empty wards; `flutter test` pending PowerShell run).
 
+---
+
+## Entry #20 — Phase 2 Batch 2C / Task 1: Pure Smart Auto-Trip State Machine & 24h Retention/SOS-Lock Policy (`feat/phase2c-auto-trip`)
+- **Branch:** `feat/phase2c-auto-trip`
+- **Implemented:**
+  - [auto_trip_state.dart](file:///d:/Project-RahbAR-FYP/lib/domain/models/auto_trip_state.dart) *(added)* — Immutable `AutoTripPhase` (`idle`, `active`, `awaitingStopConfirmation`, `waiting`), `AutoTripAction`, `AutoTripSnapshot`, and `AutoTripTransitionResult`.
+  - [auto_trip_detector.dart](file:///d:/Project-RahbAR-FYP/lib/domain/services/auto_trip_detector.dart) *(added)* — Pure deterministic auto-trip state machine enforcing `> 50 m` accuracy rejection, manual-trip precedence, `>= 10 km/h` over `> 150 m` silent start, 5-minute stationary stop confirmation, `"I'm Home"` completion, `"Still Out / Wait"` timer + expiry, early-movement auto-resume, and permanent SOS lock suppression.
+  - [auto_trip_retention_policy.dart](file:///d:/Project-RahbAR-FYP/lib/domain/services/auto_trip_retention_policy.dart) *(added)* — 24h / local-midnight pruning policy for completed normal auto-trips while preserving active auto-trips, manual trips, and permanently locking SOS auto-trips.
+  - [auto_trip_detector_test.dart](file:///d:/Project-RahbAR-FYP/test/domain/auto_trip_detector_test.dart) *(added)* — Unit tests covering all detector thresholds, transitions, SOS lock behavior, and retention policy rules.
+- **Verification:** `flutter analyze --no-pub` passed on all newly added Dart files (`flutter test` pending PowerShell run).
+
 
 
 
