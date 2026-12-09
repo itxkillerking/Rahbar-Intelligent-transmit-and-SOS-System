@@ -20,6 +20,7 @@ import '../data/services/mapbox_destination_search_service.dart';
 import '../data/services/mapbox_directions_service.dart';
 import '../data/services/mapbox_reverse_geocoding_service.dart';
 import '../data/services/offline_pakistan_gazetteer.dart';
+import '../data/services/offline_sms_gateway.dart';
 import '../data/storage/token_storage.dart';
 import '../domain/models/location_fix.dart';
 import '../domain/repositories/emergency_repository.dart';
@@ -161,6 +162,10 @@ final tripSyncGatewayProvider = Provider<TripSyncGateway>((ref) {
     apiClient: ref.watch(apiClientProvider),
     tokenStorage: ref.watch(tokenStorageProvider),
   );
+});
+
+final offlineSmsGatewayProvider = Provider<OfflineSmsGateway>((ref) {
+  return MethodChannelOfflineSmsGateway();
 });
 
 final syncWorkerProvider = Provider<SyncWorker>((ref) {

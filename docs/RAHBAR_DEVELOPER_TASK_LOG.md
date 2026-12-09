@@ -201,6 +201,20 @@
   - [offline_sms_codec_test.dart](file:///d:/Project-RahbAR-FYP/test/domain/offline_sms_codec_test.dart) *(added)* — Unit tests covering round-trips, `<= 160` ASCII enforcement with Unicode & 10 trail hops, corrupted input handling, signal cooldowns, and recipient deduplication.
 - **Verification:** `flutter analyze --no-pub` passed on all newly added Dart files (`flutter test` pending PowerShell run).
 
+---
+
+## Entry #17 — Phase 2 Batch 2B / Task 2: Android Native SMS & Cellular Signal Bridge + Flutter Gateway (`feat/phase2b-offline-sms`)
+- **Branch:** `feat/phase2b-offline-sms`
+- **Implemented:**
+  - [AndroidManifest.xml](file:///d:/Project-RahbAR-FYP/android/app/src/main/AndroidManifest.xml) — Added `SEND_SMS` and `RECEIVE_SMS` permissions and registered `RahbarSmsReceiver` (`BROADCAST_SMS` permission-gated).
+  - [RahbarSmsBuffer.kt](file:///d:/Project-RahbAR-FYP/android/app/src/main/kotlin/com/example/rahbar/RahbarSmsBuffer.kt) *(added)* — 20-entry `SharedPreferences` ring buffer retaining cold-start/background `RHB|` SMS packets until drained.
+  - [RahbarSmsReceiver.kt](file:///d:/Project-RahbAR-FYP/android/app/src/main/kotlin/com/example/rahbar/RahbarSmsReceiver.kt) *(added)* — `SMS_RECEIVED` receiver filtering strictly for `RHB|` messages, appending to `RahbarSmsBuffer` and forwarding to live `EventChannel`.
+  - [RahbarSignalMonitor.kt](file:///d:/Project-RahbAR-FYP/android/app/src/main/kotlin/com/example/rahbar/RahbarSignalMonitor.kt) *(added)* — Cellular signal strength (`0..4` / `-1`) monitor via `TelephonyCallback.SignalStrengthsListener` (API 31+) with `PhoneStateListener` fallback.
+  - [RahbarSmsBridge.kt](file:///d:/Project-RahbAR-FYP/android/app/src/main/kotlin/com/example/rahbar/RahbarSmsBridge.kt) & [MainActivity.kt](file:///d:/Project-RahbAR-FYP/android/app/src/main/kotlin/com/example/rahbar/MainActivity.kt) — Method/Event channels (`rahbar/offline_sms`), runtime permissions forwarding, 160-char ASCII `SmsManager` batch dispatch, and clean lifecycle teardown.
+  - [offline_sms_gateway.dart](file:///d:/Project-RahbAR-FYP/lib/data/services/offline_sms_gateway.dart), [providers.dart](file:///d:/Project-RahbAR-FYP/lib/application/providers.dart), & [offline_sms_gateway_test.dart](file:///d:/Project-RahbAR-FYP/test/data/offline_sms_gateway_test.dart) — Added `OfflineSmsGateway` (`MethodChannelOfflineSmsGateway`), `offlineSmsGatewayProvider`, and `TestDefaultBinaryMessengerBinding` tests.
+- **Verification:** `flutter analyze --no-pub` passed on modified/added Dart files (`flutter test` pending PowerShell run).
+
+
 
 
 
