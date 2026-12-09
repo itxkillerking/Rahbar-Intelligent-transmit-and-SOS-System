@@ -19,6 +19,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:rahbar/application/auth/auth_controller.dart';
 import 'package:rahbar/presentation/profile/complete_profile_screen.dart';
 import 'package:rahbar/presentation/profile/profile_screen.dart';
+import 'package:rahbar/presentation/tracking/auto_trip_stop_prompt_overlay.dart';
 import 'package:rahbar/application/locale_controller.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -84,6 +85,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 children: [
                   const SizedBox(height: AppTheme.spacingLarge),
                   _buildProfileReminder(context, ref),
+                  const AutoTripStatusPill(),
                   EmergencyStatusCard(
                     status: currentStatus,
                     isEmergencyActive: isEmergencyActive,

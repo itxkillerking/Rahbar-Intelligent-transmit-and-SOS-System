@@ -258,6 +258,17 @@
   - [auto_trip_coordinator_test.dart](file:///d:/Project-RahbAR-FYP/test/application/auto_trip_coordinator_test.dart) *(added)* — Targeted unit + real `sqflite_common_ffi` tests covering passive start, manual-trip precedence, stop prompt + wait timer + early-movement cancel, SOS lock, `v4 -> v5` migration, and transactional pruning.
 - **Verification:** `flutter analyze --no-pub` passed on all modified/added Dart files (`flutter test` pending PowerShell run).
 
+---
+
+## Entry #22 — Phase 2 Batch 2C / Task 3: "Home or Still Out?" Stop Prompt UI, Custom Wait Timer & EN/UR Localization (`feat/phase2c-auto-trip`)
+- **Branch:** `feat/phase2c-auto-trip` | **Status:** Batch 2C & Phase 2 Complete
+- **Implemented:**
+  - [auto_trip_stop_prompt_overlay.dart](file:///d:/Project-RahbAR-FYP/lib/presentation/tracking/auto_trip_stop_prompt_overlay.dart) *(added)* — Declarative bottom-anchored `AutoTripStopPromptOverlay` (no imperative `Navigator.pop`, auto-dismisses cleanly on early movement or SOS lock) with `"I'm Home — End Trip"`, `15/30/60 min` presets, validated `5–240 min` custom wait input, and compact `AutoTripStatusPill` (`Auto-Trip Active (Silent)`, `Waiting until HH:MM`, and `SOS Trip Locked`).
+  - [app_shell.dart](file:///d:/Project-RahbAR-FYP/lib/app/app_shell.dart) & [home_screen.dart](file:///d:/Project-RahbAR-FYP/lib/presentation/home/home_screen.dart) — Mounted `AutoTripStopPromptOverlay` across all tabs in `AppShell` and added `AutoTripStatusPill` above `EmergencyStatusCard` on `HomeScreen`.
+  - [locale_controller.dart](file:///d:/Project-RahbAR-FYP/lib/application/locale_controller.dart) — Added bilingual EN/UR translations for all auto-trip stop prompt, preset/custom wait validation, and status pill labels.
+  - [auto_trip_stop_prompt_test.dart](file:///d:/Project-RahbAR-FYP/test/presentation/auto_trip_stop_prompt_test.dart) *(added)* — Widget tests covering stop prompt visibility, `"I'm Home"` completion, `30 min` preset, `2 min` validation error vs `45 min` custom submit, early-movement/SOS auto-dismissal, and all `AutoTripStatusPill` states.
+- **Verification:** `flutter analyze --no-pub` passed on all modified/added Dart files (`flutter test` pending PowerShell run).
+
 
 
 

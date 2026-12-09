@@ -6,6 +6,7 @@ import 'package:rahbar/presentation/home/home_screen.dart';
 import 'package:rahbar/presentation/tracking/tracking_screen.dart';
 import 'package:rahbar/presentation/guardians/guardian_screen.dart';
 import 'package:rahbar/presentation/settings/settings_screen.dart';
+import 'package:rahbar/presentation/tracking/auto_trip_stop_prompt_overlay.dart';
 import 'package:rahbar/presentation/shared/components/floating_bottom_navigation.dart';
 import 'package:rahbar/presentation/shared/components/authenticated_drawer.dart';
 
@@ -50,6 +51,9 @@ class _AppShellState extends ConsumerState<AppShell> {
                 },
               ),
             ),
+          const Positioned.fill(
+            child: AutoTripStopPromptOverlay(),
+          ),
         ],
       ),
     );

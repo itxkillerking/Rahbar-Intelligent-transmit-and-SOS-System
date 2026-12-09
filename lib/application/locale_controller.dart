@@ -305,6 +305,20 @@ class AppStrings {
     'offline_sms_perm_ready': 'Offline SOS SMS ready',
     'offline_sms_perm_needed': 'Allow SMS access for offline SOS alerts & live parsing',
     'enable_sms_button': 'Enable',
+    // Batch 2C Smart Auto-Trip UI
+    'auto_trip_stop_title': 'Are you home or still out?',
+    'auto_trip_stop_subtitle': "You've been stopped for 5 minutes. End this auto-trip or tell RAHBAR to wait while you're still out.",
+    'auto_trip_im_home_btn': "I'm Home — End Trip",
+    'auto_trip_still_out_label': 'Still out? Pause prompt for:',
+    'auto_trip_wait_15': '15 min',
+    'auto_trip_wait_30': '30 min',
+    'auto_trip_wait_60': '60 min',
+    'auto_trip_custom_wait_hint': 'Custom wait (minutes)',
+    'auto_trip_set_wait_btn': 'Set Wait',
+    'auto_trip_custom_wait_error': 'Please enter a number between 5 and 240 minutes.',
+    'auto_trip_status_active': 'Auto-Trip Active (Silent)',
+    'auto_trip_status_waiting_prefix': 'Auto-Trip Paused — Waiting until',
+    'auto_trip_status_sos_locked': 'SOS Trip Locked — Permanently Saved',
   };
 
   static const Map<String, String> _ur = {
@@ -580,6 +594,20 @@ class AppStrings {
     'offline_sms_perm_ready': 'آف لائن SOS ایس ایم ایس تیار ہے',
     'offline_sms_perm_needed': 'آف لائن SOS الرٹس اور وصولی کے لیے ایس ایم ایس کی اجازت دیں',
     'enable_sms_button': 'فعال کریں',
+    // Batch 2C Smart Auto-Trip UI
+    'auto_trip_stop_title': 'کیا آپ گھر پہنچ گئے یا ابھی باہر ہیں؟',
+    'auto_trip_stop_subtitle': 'آپ 5 منٹ سے رکے ہوئے ہیں۔ یہ آٹو ٹرپ ختم کریں یا اگر آپ ابھی باہر ہیں تو رہبر کو انتظار کا وقت بتائیں۔',
+    'auto_trip_im_home_btn': 'میں گھر پہنچ گیا — سفر ختم کریں',
+    'auto_trip_still_out_label': 'ابھی باہر ہیں؟ یاد دہانی روکیں:',
+    'auto_trip_wait_15': '15 منٹ',
+    'auto_trip_wait_30': '30 منٹ',
+    'auto_trip_wait_60': '60 منٹ',
+    'auto_trip_custom_wait_hint': 'اپنا وقت درج کریں (منٹ)',
+    'auto_trip_set_wait_btn': 'وقت مقرر کریں',
+    'auto_trip_custom_wait_error': 'براہِ کرم 5 سے 240 منٹ کے درمیان درست وقت درج کریں۔',
+    'auto_trip_status_active': 'آٹو ٹرپ فعال ہے (خاموش)',
+    'auto_trip_status_waiting_prefix': 'آٹو ٹرپ معطل — انتظار بوقت',
+    'auto_trip_status_sos_locked': 'SOS سفر مقفل — مستقل محفوظ',
   };
 
   static String get(bool isUrdu, String key) {
