@@ -1,43 +1,139 @@
 import '../../domain/models/guardian.dart';
 import '../../domain/repositories/guardian_repository.dart';
 
+/// Offline prototype fallback repository implementing the expanded contract.
 class MockGuardianRepository implements GuardianRepository {
-  final List<Guardian> _mockGuardians = [
-    Guardian(
+  bool _liveShareEnabled = true;
+  final List<GuardianLinkItem> _myGuardians = <GuardianLinkItem>[
+    GuardianLinkItem(
       id: 'g_1',
-      name: 'Sarah Ahmed',
+      requesterUserId: 'local_user',
+      guardianUserId: 'u_sarah',
+      counterpartUserId: 'u_sarah',
+      counterpartName: 'Sarah Ahmed',
+      counterpartAccountNumber: 'RHB-SARAH1',
+      maskedPhone: '+92***4567',
       relationship: 'Sister',
-      phoneNumber: '+92 300 1234567',
+      status: GuardianLinkStatus.accepted,
       isPrimary: true,
-      isVerified: true,
-    ),
-    Guardian(
-      id: 'g_2',
-      name: 'Dr. Tariq Mahmood',
-      relationship: 'Father',
-      phoneNumber: '+92 333 7654321',
-      isPrimary: false,
-      isVerified: true,
+      createdAt: DateTime.utc(2026, 12, 8, 9, 0, 0),
     ),
   ];
+  final List<NonRahbarEmergencyContact> _contacts = <NonRahbarEmergencyContact>[];
 
   @override
-  Future<List<Guardian>> getGuardians() async {
-    await Future.delayed(const Duration(milliseconds: 400));
-    return List.unmodifiable(_mockGuardians);
+  Future<GuardianNetworkOverview> fetchOverview() async {
+    return GuardianNetworkOverview(
+      myAccountNumber: 'RHB-MOCK01',
+      liveShareEnabled: _liveShareEnabled,
+      myGuardians: List<GuardianLinkItem>.unmodifiable(_myGuardians),
+      emergencyContacts: List<NonRahbarEmergencyContact>.unmodifiable(_contacts),
+    );
   }
 
   @override
-  Future<Guardian> addGuardian(Guardian guardian) async {
-    await Future.delayed(const Duration(milliseconds: 300));
-    final newGuardian = guardian.copyWith(id: 'g_${DateTime.now().millisecondsSinceEpoch}');
-    _mockGuardians.add(newGuardian);
-    return newGuardian;
+  Future<GuardianLookupPreview> lookupUser({
+    required String queryType,
+    required String queryValue,
+  }) async {
+    return const GuardianLookupPreview(
+      targetUserId: 'u_demo',
+      displayName: 'Demo Guardian',
+      rahbarAccountNumber: 'RHB-DEMO22',
+      maskedPhone: '+92***1122',
+      hasVerifiedProfile: true,
+    );
   }
 
   @override
-  Future<void> removeGuardian(String id) async {
-    await Future.delayed(const Duration(milliseconds: 300));
-    _mockGuardians.removeWhere((g) => g.id == id);
+  Future<GuardianLinkItem> sendGuardianRequest({
+    required String targetUserId,
+    required String relationship,
+    bool isPrimary = false,
+  }) async {
+    final item = GuardianLinkItem(
+      id: 'g_${DateTime.now().millisecondsSinceEpoch}',
+      requesterUserId: 'local_user',
+      guardianUserId: targetUserId,
+      counterpartUserId: targetUserId,
+      counterpartName: 'Invited Guardian',
+      counterpartAccountNumber: 'RHB-DEMO22',
+      maskedPhone: '+92***1122',
+      relationship: relationship,
+      status: GuardianLinkStatus.pending,
+      isPrimary: isPrimary,
+      createdAt: DateTime.now().toUtc(),
+    );
+    _myGuardians.add(item);
+    return item;
+  }
+
+  @override
+  Future<GuardianLinkItem> respondToRequest({
+    required String linkId,
+    required String action,
+  }) async {
+    return GuardianLinkItem(
+      id: linkId,
+      requesterUserId: 'u_ward',
+      guardianUserId: 'local_user',
+      counterpartUserId: 'u_ward',
+      counterpartName: 'Ward User',
+      counterpartAccountNumber: 'RHB-WARD01',
+      maskedPhone: '+92***9988',
+      relationship: 'Sister',
+      status: action == 'accept'
+          ? GuardianLinkStatus.accepted
+          : GuardianLinkStatus.rejected,
+      isPrimary: false,
+      createdAt: DateTime.now().toUtc(),
+      respondedAt: DateTime.now().toUtc(),
+    );
+  }
+
+  @override
+  Future<void> revokeLink(String linkId) async {
+    _myGuardians.removeWhere((g) => g.id == linkId);
+  }
+
+  @override
+  Future<NonRahbarEmergencyContact> addEmergencyContact({
+    required String name,
+    required String phoneNumber,
+    required String relationship,
+  }) async {
+    final contact = NonRahbarEmergencyContact(
+      id: 'ec_${DateTime.now().millisecondsSinceEpoch}',
+      name: name,
+      phoneNumber: phoneNumber,
+      relationship: relationship,
+      createdAt: DateTime.now().toUtc(),
+    );
+    _contacts.add(contact);
+    return contact;
+  }
+
+  @override
+  Future<void> deleteEmergencyContact(String contactId) async {
+    _contacts.removeWhere((c) => c.id == contactId);
+  }
+
+  @override
+  Future<bool> updateLiveShare(bool enabled) async {
+    _liveShareEnabled = enabled;
+    return _liveShareEnabled;
+  }
+
+  @override
+  Future<WardLiveSummary> fetchWardLiveSummary(String wardId) async {
+    return WardLiveSummary(
+      targetUserId: wardId,
+      targetDisplayName: 'Ward User',
+      rahbarAccountNumber: 'RHB-WARD01',
+      sharingStatus: WardSharingStatus.noActiveTrip,
+      isSosActive: false,
+      liveShareEnabled: _liveShareEnabled,
+      serverTimeUtc: DateTime.now().toUtc(),
+    );
   }
 }

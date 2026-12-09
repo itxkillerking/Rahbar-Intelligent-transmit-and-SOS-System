@@ -6,11 +6,11 @@ import '../data/local/rahbar_tracking_database.dart';
 import '../data/mocks/mock_emergency_repository.dart';
 import '../data/mocks/mock_evidence_service.dart';
 import '../data/mocks/mock_fake_call_repository.dart';
-import '../data/mocks/mock_guardian_repository.dart';
 import '../data/mocks/mock_notification_service.dart';
 import '../data/mocks/mock_platform_trigger_service.dart';
 import '../data/mocks/mock_storage_service.dart';
 import '../data/mocks/mock_synchronization_service.dart';
+import '../data/repositories/http_guardian_repository.dart';
 import '../data/repositories/http_trip_sync_gateway.dart';
 import '../data/repositories/offline_map_repository_impl.dart';
 import '../data/repositories/sqlite_tracking_repository.dart';
@@ -55,7 +55,9 @@ final emergencyRepositoryProvider = Provider<EmergencyRepository>((ref) {
 });
 
 final guardianRepositoryProvider = Provider<GuardianRepository>((ref) {
-  return MockGuardianRepository();
+  return HttpGuardianRepository(
+    apiClient: ref.watch(apiClientProvider),
+  );
 });
 
 final fakeCallRepositoryProvider = Provider<FakeCallRepository>((ref) {

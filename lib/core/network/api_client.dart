@@ -59,6 +59,10 @@ class ApiClient {
     return _request('PATCH', path, body: body, requiresAuth: requiresAuth);
   }
 
+  Future<http.Response> delete(String path, {bool requiresAuth = true}) async {
+    return _request('DELETE', path, requiresAuth: requiresAuth);
+  }
+
   Future<http.Response> _request(
     String method,
     String path, {

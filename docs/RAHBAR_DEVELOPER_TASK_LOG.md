@@ -155,4 +155,16 @@
   - **Services & RBAC:** Masked lookup (`account_number`/`phone`/`cnic`), invite/accept/reject/revoke, non-RAHBAR emergency contacts CRUD, `live_share_enabled` privacy toggle (`paused_by_user` redaction vs `sos_override`), Command Center `403` role guard, and mandatory view audit logging in `guardian_service.py` & `live_viewer_service.py` (fixed latest `place_label` selection by max `occurred_at_utc`).
 - **Verification:** FastAPI `py_compile` + `import app.main`, with targeted `test_api_guardians.py` unit coverage ready for `pytest`.
 
+---
+
+## Entry #13 — Phase 2 Batch 2A-2 / Task 1: Flutter Guardian Models, HTTP Repository & Controller (`feat/phase2-guardian-tracking`)
+- **Branch:** `feat/phase2-guardian-tracking`
+- **Implemented:**
+  - [guardian.dart](file:///d:/Project-RahbAR-FYP/lib/domain/models/guardian.dart) — Added immutable models (`GuardianLookupPreview`, `GuardianLinkItem`, `NonRahbarEmergencyContact`, `GuardianNetworkOverview`, `WardCurrentLocation`, `WardActiveTrip`, `WardTripEvent`, `WardRecordsSummary`, `WardLiveSummary`) preserving legacy `Guardian` adapter compatibility.
+  - [guardian_repository.dart](file:///d:/Project-RahbAR-FYP/lib/domain/repositories/guardian_repository.dart), [http_guardian_repository.dart](file:///d:/Project-RahbAR-FYP/lib/data/repositories/http_guardian_repository.dart), [api_client.dart](file:///d:/Project-RahbAR-FYP/lib/core/network/api_client.dart), [mock_guardian_repository.dart](file:///d:/Project-RahbAR-FYP/lib/data/mocks/mock_guardian_repository.dart), and [providers.dart](file:///d:/Project-RahbAR-FYP/lib/application/providers.dart) — Added `ApiClient.delete(...)`, implemented `HttpGuardianRepository` against `/api/v1/guardians/*`, and switched `guardianRepositoryProvider` from mock to HTTP.
+  - [guardian_controller.dart](file:///d:/Project-RahbAR-FYP/lib/application/guardian_controller.dart) — Implemented overview, masked lookup, invite/accept/reject/revoke, emergency contacts CRUD, optimistic `live_share_enabled` toggle with rollback on error, and `loadWardLiveSummary(wardId)`.
+  - [guardian_models_test.dart](file:///d:/Project-RahbAR-FYP/test/domain/guardian_models_test.dart) & [guardian_controller_test.dart](file:///d:/Project-RahbAR-FYP/test/application/guardian_controller_test.dart) — Added model JSON parsing and controller workflow tests.
+- **Verification:** `flutter analyze --no-pub` passed on modified/added Dart files (`flutter test` pending PowerShell run).
+
+
 
