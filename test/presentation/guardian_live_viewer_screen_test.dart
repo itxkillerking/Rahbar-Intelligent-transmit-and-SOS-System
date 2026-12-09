@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rahbar/application/providers.dart';
+import 'package:rahbar/data/services/offline_sms_gateway.dart';
+import 'package:rahbar/data/services/offline_sms_recipient_cache.dart';
 import 'package:rahbar/domain/models/guardian.dart';
 import 'package:rahbar/domain/repositories/guardian_repository.dart';
 import 'package:rahbar/presentation/guardians/guardian_live_viewer_screen.dart';
@@ -9,15 +13,20 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _ViewerFakeGuardianRepository implements GuardianRepository {
   WardLiveSummary summaryToReturn;
+  Object? summaryError;
 
-  _ViewerFakeGuardianRepository(this.summaryToReturn);
+  _ViewerFakeGuardianRepository(this.summaryToReturn, {this.summaryError});
 
   @override
-  Future<GuardianNetworkOverview> fetchOverview() async =>
-      const GuardianNetworkOverview(
-        myAccountNumber: 'RHB-ME0001',
-        liveShareEnabled: true,
-      );
+  Future<GuardianNetworkOverview> fetchOverview() async {
+    if (summaryError != null) {
+      throw summaryError!;
+    }
+    return const GuardianNetworkOverview(
+      myAccountNumber: 'RHB-ME0001',
+      liveShareEnabled: true,
+    );
+  }
 
   @override
   Future<GuardianLookupPreview> lookupUser({
@@ -63,8 +72,56 @@ class _ViewerFakeGuardianRepository implements GuardianRepository {
   Future<bool> updateLiveShare(bool enabled) async => enabled;
 
   @override
-  Future<WardLiveSummary> fetchWardLiveSummary(String wardId) async =>
-      summaryToReturn;
+  Future<WardLiveSummary> fetchWardLiveSummary(String wardId) async {
+    if (summaryError != null) {
+      throw summaryError!;
+    }
+    return summaryToReturn;
+  }
+}
+
+class _ViewerFakeSmsGateway implements OfflineSmsGateway {
+  final List<RawIncomingRahbarSms> buffered = <RawIncomingRahbarSms>[];
+  final StreamController<RawIncomingRahbarSms> _incomingController =
+      StreamController<RawIncomingRahbarSms>.broadcast();
+
+  void emitIncoming(RawIncomingRahbarSms sms) {
+    _incomingController.add(sms);
+  }
+
+  @override
+  Future<bool> hasSmsPermissions() async => true;
+
+  @override
+  Future<bool> requestSmsPermissions() async => true;
+
+  @override
+  Future<SmsBatchSendResult> sendSmsBatch({
+    required List<String> recipients,
+    required String message,
+  }) async =>
+      SmsBatchSendResult(sentCount: recipients.length);
+
+  @override
+  Future<int> getCurrentSignalLevel() async => 3;
+
+  @override
+  Future<List<RawIncomingRahbarSms>> drainBufferedIncomingSms() async {
+    final copy = List<RawIncomingRahbarSms>.from(buffered);
+    buffered.clear();
+    return copy;
+  }
+
+  @override
+  Stream<RawIncomingRahbarSms> get incomingRahbarSmsStream =>
+      _incomingController.stream;
+
+  @override
+  Stream<int> get cellularSignalLevelStream => const Stream<int>.empty();
+
+  Future<void> dispose() async {
+    await _incomingController.close();
+  }
 }
 
 Future<void> _pumpViewer(
@@ -247,5 +304,106 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets(
+      'offline SMS mode displays banner, area, destination, DROP badge, day stops, and updates on new SMS',
+      (WidgetTester tester) async {
+    final smsGateway = _ViewerFakeSmsGateway()
+      ..buffered.addAll([
+        RawIncomingRahbarSms(
+          senderPhone: '+923001112233',
+          body: 'RHB|HIST|09:10 Ali Town;11:30 Samanabad|S:LOW',
+          receivedAtUtc: DateTime.utc(2026, 12, 10, 9, 30),
+        ),
+        RawIncomingRahbarSms(
+          senderPhone: '03001112233',
+          body:
+              'RHB|SOS|31.46970,74.27280|Near Bhobtian Chowk|D:LUMS|S:DROP|14:32',
+          receivedAtUtc: DateTime.utc(2026, 12, 10, 9, 32),
+        ),
+      ]);
+    final cache = InMemoryOfflineSmsRecipientCache(
+      const OfflineSmsRecipientsSnapshot(
+        watchedWardPhones: {'ward-1': '+923001112233'},
+      ),
+    );
+    final fakeRepo = _ViewerFakeGuardianRepository(
+      WardLiveSummary(
+        targetUserId: 'ward-1',
+        targetDisplayName: 'Hira Ali',
+        rahbarAccountNumber: 'RHB-HIRA22',
+        sharingStatus: WardSharingStatus.noActiveTrip,
+        isSosActive: false,
+        liveShareEnabled: true,
+        serverTimeUtc: DateTime.utc(2026, 12, 10, 9, 30),
+      ),
+      summaryError: Exception('Offline'),
+    );
+
+    WardLiveSummary? latestMapSummary;
+    addTearDown(smsGateway.dispose);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          guardianRepositoryProvider.overrideWithValue(fakeRepo),
+          offlineSmsGatewayProvider.overrideWithValue(smsGateway),
+          offlineSmsRecipientCacheProvider.overrideWithValue(cache),
+        ],
+        child: MaterialApp(
+          home: GuardianLiveViewerScreen(
+            wardUserId: 'ward-1',
+            wardName: 'Hira Ali',
+            relationship: 'Sister',
+            mapBuilder: (context, live) {
+              latestMapSummary = live;
+              return Container(
+                key: const ValueKey('stub_map_area'),
+                alignment: Alignment.center,
+                child: Text(
+                  'LOC:${live?.currentLocation?.placeLabel ?? "none"}|PTS:${live?.activeTrip?.routeCoordinates.length ?? 0}',
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('Offline SMS Mode — Location updating every 2–3 min'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('(14:32)'), findsOneWidget);
+    expect(
+      find.text('Signal Dropping — Last Known Location (DROP)'),
+      findsOneWidget,
+    );
+    expect(find.text('Near Bhobtian Chowk'), findsOneWidget);
+    expect(find.text('LUMS'), findsOneWidget);
+    expect(find.text('Day Stops (via SMS)'), findsOneWidget);
+    expect(find.text('09:10 Ali Town'), findsOneWidget);
+    expect(find.text('11:30 Samanabad'), findsOneWidget);
+    expect(latestMapSummary?.currentLocation?.latitude, closeTo(31.4697, 0.0001));
+
+    // Stream a second RHB|SOS update -> marker, trail polyline count, area & time update live.
+    smsGateway.emitIncoming(
+      RawIncomingRahbarSms(
+        senderPhone: '+923001112233',
+        body:
+            'RHB|SOS|31.46970,74.27280;31.47800,74.31000|Near Thokar Niaz Baig|D:LUMS|S:LOW|14:35',
+        receivedAtUtc: DateTime.utc(2026, 12, 10, 9, 35),
+      ),
+    );
+    await tester.pump();
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('(14:35)'), findsOneWidget);
+    expect(find.text('Weak Cellular Signal (LOW)'), findsAtLeastNWidgets(1));
+    expect(find.text('Near Thokar Niaz Baig'), findsOneWidget);
+    expect(latestMapSummary?.currentLocation?.latitude, closeTo(31.4780, 0.0001));
+    expect(latestMapSummary?.activeTrip?.routeCoordinates.length, 2);
   });
 }

@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../application/guardian_controller.dart';
+import '../../application/guardian_offline_sms_controller.dart';
 import '../../application/locale_controller.dart';
+import '../../application/providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/guardian.dart';
 import '../shared/components/premium_header.dart';
@@ -25,6 +29,46 @@ class GuardianScreen extends ConsumerStatefulWidget {
 class _GuardianScreenState extends ConsumerState<GuardianScreen> {
   static const int _maxConnections = 5;
   int _selectedTabIndex = 0;
+  bool? _hasSmsPermissions;
+  bool _isRequestingSmsPerms = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_checkSmsPermissions());
+    });
+  }
+
+  Future<void> _checkSmsPermissions() async {
+    final granted =
+        await ref.read(offlineSmsGatewayProvider).hasSmsPermissions();
+    if (!mounted) return;
+    setState(() {
+      _hasSmsPermissions = granted;
+    });
+  }
+
+  Future<void> _requestSmsPermissions(bool isUrdu) async {
+    if (_isRequestingSmsPerms) return;
+    setState(() {
+      _isRequestingSmsPerms = true;
+    });
+    final granted =
+        await ref.read(offlineSmsGatewayProvider).requestSmsPermissions();
+    if (!mounted) return;
+    setState(() {
+      _hasSmsPermissions = granted;
+      _isRequestingSmsPerms = false;
+    });
+    if (!granted) {
+      _showFeedback(
+        AppStrings.get(isUrdu, 'offline_sms_perm_needed'),
+        isError: true,
+      );
+    }
+  }
 
   void _showFeedback(String message, {bool isError = false}) {
     if (!mounted) return;
@@ -46,6 +90,7 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
   @override
   Widget build(BuildContext context) {
     final guardianState = ref.watch(guardianControllerProvider);
+    final offlineSmsMap = ref.watch(guardianOfflineSmsControllerProvider);
     final isUrdu = ref.watch(localeProvider);
     final notifier = ref.read(guardianControllerProvider.notifier);
     final bottomPadding = MediaQuery.of(context).padding.bottom + 100.0;
@@ -53,7 +98,13 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
     return Scaffold(
       backgroundColor: AppTheme.backgroundColor,
       body: RefreshIndicator(
-        onRefresh: notifier.loadOverview,
+        onRefresh: () async {
+          await notifier.loadOverview();
+          await _checkSmsPermissions();
+          await ref
+              .read(guardianOfflineSmsControllerProvider.notifier)
+              .syncBufferedMessages();
+        },
         color: AppTheme.pakistanGreen,
         child: SingleChildScrollView(
           physics: const AlwaysScrollableScrollPhysics(
@@ -82,6 +133,8 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
                   children: [
                     const SizedBox(height: AppTheme.spacingMedium),
                     _buildAccountIdCard(guardianState, isUrdu),
+                    const SizedBox(height: AppTheme.spacingSmall),
+                    _buildOfflineSmsPermissionCard(isUrdu),
                     if (guardianState.error != null) ...[
                       const SizedBox(height: AppTheme.spacingSmall),
                       _buildErrorBanner(guardianState.error!, isUrdu, notifier),
@@ -97,7 +150,11 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
                     else if (_selectedTabIndex == 0)
                       _buildMySafetyNetworkTab(guardianState, isUrdu, notifier)
                     else
-                      _buildPeopleIProtectTab(guardianState, isUrdu),
+                      _buildPeopleIProtectTab(
+                        guardianState,
+                        offlineSmsMap,
+                        isUrdu,
+                      ),
                   ],
                 ),
               ),
@@ -203,6 +260,74 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOfflineSmsPermissionCard(bool isUrdu) {
+    final granted = _hasSmsPermissions ?? false;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: granted
+            ? AppTheme.lightGreenSurface
+            : const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+        border: Border.all(
+          color: granted
+              ? AppTheme.pakistanGreen.withValues(alpha: 0.25)
+              : AppTheme.warningColor.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            granted ? Icons.mark_chat_read_outlined : Icons.sms_outlined,
+            size: 18,
+            color: granted ? AppTheme.pakistanGreen : const Color(0xFF92400E),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  AppStrings.get(isUrdu, 'offline_sms_perm_title'),
+                  style: AppTheme.bodyStyle.copyWith(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: granted
+                        ? AppTheme.pakistanGreen
+                        : const Color(0xFF92400E),
+                  ),
+                ),
+                Text(
+                  granted
+                      ? AppStrings.get(isUrdu, 'offline_sms_perm_ready')
+                      : AppStrings.get(isUrdu, 'offline_sms_perm_needed'),
+                  style: AppTheme.captionStyle.copyWith(fontSize: 11.5),
+                ),
+              ],
+            ),
+          ),
+          if (!granted)
+            TextButton(
+              onPressed: _isRequestingSmsPerms
+                  ? null
+                  : () => _requestSmsPermissions(isUrdu),
+              style: TextButton.styleFrom(
+                foregroundColor: AppTheme.pakistanGreen,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+              child: Text(
+                AppStrings.get(isUrdu, 'enable_sms_button'),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 12.5,
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -444,7 +569,11 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
     );
   }
 
-  Widget _buildPeopleIProtectTab(GuardianState state, bool isUrdu) {
+  Widget _buildPeopleIProtectTab(
+    GuardianState state,
+    Map<String, GuardianOfflineSmsState> offlineSmsMap,
+    bool isUrdu,
+  ) {
     if (state.watchedWards.isEmpty) {
       return _buildEmptyCard(
         icon: Icons.visibility_outlined,
@@ -456,92 +585,151 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (final ward in state.watchedWards) ...[
-          Container(
-            padding: const EdgeInsets.all(AppTheme.spacingMedium),
-            decoration: BoxDecoration(
-              color: AppTheme.surfaceColor,
-              borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
-              border: Border.all(
-                color: AppTheme.pakistanGreen.withValues(alpha: 0.18),
-              ),
-              boxShadow: AppTheme.premiumShadow,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
+          Builder(
+            builder: (context) {
+              final hasOfflineSms =
+                  offlineSmsMap.containsKey(ward.requesterUserId);
+              return Container(
+                padding: const EdgeInsets.all(AppTheme.spacingMedium),
+                decoration: BoxDecoration(
+                  color: AppTheme.surfaceColor,
+                  borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+                  border: Border.all(
+                    color: hasOfflineSms
+                        ? AppTheme.primaryColor.withValues(alpha: 0.45)
+                        : AppTheme.pakistanGreen.withValues(alpha: 0.18),
+                  ),
+                  boxShadow: AppTheme.premiumShadow,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    CircleAvatar(
-                      radius: 22,
-                      backgroundColor: AppTheme.lightGreenSurface,
-                      child: Text(
-                        ward.counterpartName.isNotEmpty
-                            ? ward.counterpartName[0].toUpperCase()
-                            : '?',
-                        style: const TextStyle(
-                          color: AppTheme.pakistanGreen,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            ward.counterpartName,
-                            style: AppTheme.bodyStyle.copyWith(
+                    Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 22,
+                          backgroundColor: hasOfflineSms
+                              ? AppTheme.primaryColor.withValues(alpha: 0.12)
+                              : AppTheme.lightGreenSurface,
+                          child: Text(
+                            ward.counterpartName.isNotEmpty
+                                ? ward.counterpartName[0].toUpperCase()
+                                : '?',
+                            style: TextStyle(
+                              color: hasOfflineSms
+                                  ? AppTheme.primaryColor
+                                  : AppTheme.pakistanGreen,
                               fontWeight: FontWeight.w700,
                             ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '${ward.counterpartAccountNumber} • ${ward.relationship}',
-                            style: AppTheme.captionStyle.copyWith(fontSize: 12),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                ward.counterpartName,
+                                style: AppTheme.bodyStyle.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${ward.counterpartAccountNumber} • ${ward.relationship}',
+                                style: AppTheme.captionStyle.copyWith(
+                                  fontSize: 12,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
+                      ],
+                    ),
+                    if (hasOfflineSms) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.primaryColor.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(
+                            AppTheme.cornerRadiusSm,
+                          ),
+                          border: Border.all(
+                            color: AppTheme.primaryColor.withValues(alpha: 0.3),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.sms_failed_outlined,
+                              size: 16,
+                              color: AppTheme.primaryColor,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                AppStrings.get(
+                                  isUrdu,
+                                  'offline_sos_sms_active',
+                                ),
+                                style: const TextStyle(
+                                  color: AppTheme.primaryColor,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    ElevatedButton.icon(
+                      onPressed: () {
+                        if (widget.onOpenWardLiveMap != null) {
+                          widget.onOpenWardLiveMap!(ward);
+                        } else {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => GuardianLiveViewerScreen(
+                                wardUserId: ward.requesterUserId,
+                                wardName: ward.counterpartName,
+                                relationship: ward.relationship,
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: hasOfflineSms
+                            ? AppTheme.primaryColor
+                            : AppTheme.pakistanGreen,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(
+                            AppTheme.cornerRadiusSm,
+                          ),
+                        ),
+                      ),
+                      icon: const Icon(Icons.map_outlined, size: 18),
+                      label: Text(
+                        AppStrings.get(isUrdu, 'view_live_map'),
+                        style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                ElevatedButton.icon(
-                  onPressed: () {
-                    if (widget.onOpenWardLiveMap != null) {
-                      widget.onOpenWardLiveMap!(ward);
-                    } else {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => GuardianLiveViewerScreen(
-                            wardUserId: ward.requesterUserId,
-                            wardName: ward.counterpartName,
-                            relationship: ward.relationship,
-                          ),
-                        ),
-                      );
-                    }
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppTheme.pakistanGreen,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
-                    ),
-                  ),
-                  icon: const Icon(Icons.map_outlined, size: 18),
-                  label: Text(
-                    AppStrings.get(isUrdu, 'view_live_map'),
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ),
-              ],
-            ),
+              );
+            },
           ),
           const SizedBox(height: AppTheme.spacingSmall),
         ],

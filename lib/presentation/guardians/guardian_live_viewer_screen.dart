@@ -9,9 +9,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mapbox_maps_flutter/mapbox_maps_flutter.dart';
 
 import '../../application/guardian_controller.dart';
+import '../../application/guardian_offline_sms_controller.dart';
 import '../../application/locale_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/guardian.dart';
+import '../../domain/models/offline_sms_packet.dart';
 import '../../domain/models/routing_models.dart';
 
 const String _viewerMapboxAccessToken = String.fromEnvironment('ACCESS_TOKEN');
@@ -62,6 +64,9 @@ class _GuardianLiveViewerScreenState
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      unawaited(
+        ref.read(guardianOfflineSmsControllerProvider.notifier).syncBufferedMessages(),
+      );
       _refreshSummary(silent: false);
     });
     _pollTimer = Timer.periodic(const Duration(seconds: 8), (_) {
@@ -87,15 +92,96 @@ class _GuardianLiveViewerScreenState
   }
 
   Future<void> _refreshSummary({required bool silent}) async {
+    unawaited(
+      ref.read(guardianOfflineSmsControllerProvider.notifier).syncBufferedMessages(),
+    );
     await ref
         .read(guardianControllerProvider.notifier)
         .loadWardLiveSummary(widget.wardUserId, silent: silent);
   }
 
+  bool _shouldUseOfflineSmsMode({
+    required WardLiveSummary? onlineSummary,
+    required String? fetchError,
+    required GuardianOfflineSmsState? offlineSms,
+  }) {
+    if (offlineSms == null) return false;
+    if (onlineSummary == null || fetchError != null) return true;
+    final onlineLoc = onlineSummary.currentLocation;
+    if (onlineLoc == null ||
+        onlineSummary.sharingStatus == WardSharingStatus.noActiveTrip) {
+      return true;
+    }
+    final smsTime = offlineSms.lastReceivedAtUtc;
+    if (smsTime != null && smsTime.isAfter(onlineLoc.recordedAtUtc)) {
+      return true;
+    }
+    return false;
+  }
+
+  WardLiveSummary _buildOfflineMapSummary(
+    WardLiveSummary? onlineSummary,
+    GuardianOfflineSmsState offlineSms,
+  ) {
+    final recordedAt = offlineSms.lastReceivedAtUtc ?? DateTime.now().toUtc();
+    final latest = offlineSms.latestPoint;
+    final coords = offlineSms.trailPoints
+        .map((p) => LatLngPoint(latitude: p.latitude, longitude: p.longitude))
+        .toList();
+    final routePolyline = coords.length >= 2
+        ? CalculatedRouteResult.encodeLineStringGeometry(coords)
+        : null;
+
+    return WardLiveSummary(
+      targetUserId: widget.wardUserId,
+      targetDisplayName: widget.wardName,
+      rahbarAccountNumber: onlineSummary?.rahbarAccountNumber ?? '',
+      sharingStatus: WardSharingStatus.sosOverride,
+      isSosActive: true,
+      liveShareEnabled: onlineSummary?.liveShareEnabled ?? true,
+      serverTimeUtc: recordedAt,
+      currentLocation: latest != null
+          ? WardCurrentLocation(
+              latitude: latest.latitude,
+              longitude: latest.longitude,
+              recordedAtUtc: recordedAt,
+              placeLabel: offlineSms.areaName,
+            )
+          : null,
+      activeTrip: (routePolyline != null || offlineSms.destinationLabel != null)
+          ? WardActiveTrip(
+              tripId: 'offline-sms-${widget.wardUserId}',
+              status: 'sos_offline_sms',
+              startedAtUtc: recordedAt,
+              destinationLabel: offlineSms.destinationLabel,
+              routePolyline: routePolyline,
+            )
+          : null,
+      recordsSummary: WardRecordsSummary(
+        stopCount: offlineSms.historyStops.length,
+      ),
+    );
+  }
+
   Future<void> _onMapCreated(MapboxMap map) async {
     _mapboxMap = map;
     final state = ref.read(guardianControllerProvider);
-    await _syncMapToSummary(state.selectedWardSummary, recenterCamera: true);
+    final rawSummary = state.selectedWardSummary;
+    final onlineSummary =
+        (rawSummary != null && rawSummary.targetUserId == widget.wardUserId)
+            ? rawSummary
+            : null;
+    final offlineSms =
+        ref.read(guardianOfflineSmsControllerProvider)[widget.wardUserId];
+    final useOffline = _shouldUseOfflineSmsMode(
+      onlineSummary: onlineSummary,
+      fetchError: state.error,
+      offlineSms: offlineSms,
+    );
+    final effectiveSummary = useOffline && offlineSms != null
+        ? _buildOfflineMapSummary(onlineSummary, offlineSms)
+        : onlineSummary;
+    await _syncMapToSummary(effectiveSummary, recenterCamera: true);
   }
 
   Future<void> _ensureAnnotationManagers(MapboxMap map) async {
@@ -323,28 +409,79 @@ class _GuardianLiveViewerScreenState
   @override
   Widget build(BuildContext context) {
     final guardianState = ref.watch(guardianControllerProvider);
+    final offlineSmsMap = ref.watch(guardianOfflineSmsControllerProvider);
     final isUrdu = ref.watch(localeProvider);
 
     final rawSummary = guardianState.selectedWardSummary;
-    final WardLiveSummary? summary =
+    final WardLiveSummary? onlineSummary =
         (rawSummary != null && rawSummary.targetUserId == widget.wardUserId)
             ? rawSummary
             : null;
+    final GuardianOfflineSmsState? offlineSms =
+        offlineSmsMap[widget.wardUserId];
+    final bool isOfflineSmsMode = _shouldUseOfflineSmsMode(
+      onlineSummary: onlineSummary,
+      fetchError: guardianState.error,
+      offlineSms: offlineSms,
+    );
+    final WardLiveSummary? effectiveSummary = isOfflineSmsMode &&
+            offlineSms != null
+        ? _buildOfflineMapSummary(onlineSummary, offlineSms)
+        : onlineSummary;
 
     ref.listen<GuardianState>(guardianControllerProvider, (prev, next) {
-      final nextSummary = next.selectedWardSummary;
-      if (nextSummary != null &&
-          nextSummary.targetUserId == widget.wardUserId) {
+      final nextRaw = next.selectedWardSummary;
+      final nextOnline =
+          (nextRaw != null && nextRaw.targetUserId == widget.wardUserId)
+              ? nextRaw
+              : null;
+      final currentOffline =
+          ref.read(guardianOfflineSmsControllerProvider)[widget.wardUserId];
+      final useOffline = _shouldUseOfflineSmsMode(
+        onlineSummary: nextOnline,
+        fetchError: next.error,
+        offlineSms: currentOffline,
+      );
+      final targetSummary = useOffline && currentOffline != null
+          ? _buildOfflineMapSummary(nextOnline, currentOffline)
+          : nextOnline;
+      if (targetSummary != null) {
         final hadLocation = prev?.selectedWardSummary?.currentLocation != null;
-        final hasLocation = nextSummary.currentLocation != null;
+        final hasLocation = targetSummary.currentLocation != null;
         unawaited(
           _syncMapToSummary(
-            nextSummary,
+            targetSummary,
             recenterCamera: !hadLocation && hasLocation,
           ),
         );
       }
     });
+
+    ref.listen<Map<String, GuardianOfflineSmsState>>(
+      guardianOfflineSmsControllerProvider,
+      (prev, next) {
+        final nextOffline = next[widget.wardUserId];
+        if (nextOffline == null) return;
+        final gState = ref.read(guardianControllerProvider);
+        final raw = gState.selectedWardSummary;
+        final online =
+            (raw != null && raw.targetUserId == widget.wardUserId) ? raw : null;
+        final useOffline = _shouldUseOfflineSmsMode(
+          onlineSummary: online,
+          fetchError: gState.error,
+          offlineSms: nextOffline,
+        );
+        if (!useOffline) return;
+        final hadLoc = prev?[widget.wardUserId]?.latestPoint != null;
+        final hasLoc = nextOffline.latestPoint != null;
+        unawaited(
+          _syncMapToSummary(
+            _buildOfflineMapSummary(online, nextOffline),
+            recenterCamera: !hadLoc && hasLoc,
+          ),
+        );
+      },
+    );
 
     final screenHeight = MediaQuery.sizeOf(context).height;
     final mapHeight = (screenHeight * 0.50).clamp(240.0, 440.0);
@@ -399,16 +536,21 @@ class _GuardianLiveViewerScreenState
             height: mapHeight,
             child: Stack(
               children: [
-                Positioned.fill(child: _buildMapArea(context, summary, isUrdu)),
+                Positioned.fill(
+                  child: _buildMapArea(context, effectiveSummary, isUrdu),
+                ),
                 Positioned(
                   top: 12,
                   left: 12,
                   right: 12,
-                  child: _buildTopStatusPill(summary, isUrdu),
+                  child: isOfflineSmsMode && offlineSms != null
+                      ? _buildOfflineSmsTopBanner(offlineSms, isUrdu)
+                      : _buildTopStatusPill(effectiveSummary, isUrdu),
                 ),
-                if (summary?.currentLocation != null &&
-                    (summary?.sharingStatus == WardSharingStatus.active ||
-                        summary?.sharingStatus ==
+                if (effectiveSummary?.currentLocation != null &&
+                    (effectiveSummary?.sharingStatus ==
+                            WardSharingStatus.active ||
+                        effectiveSummary?.sharingStatus ==
                             WardSharingStatus.sosOverride) &&
                     widget.mapBuilder == null)
                   Positioned(
@@ -420,7 +562,7 @@ class _GuardianLiveViewerScreenState
                       foregroundColor: AppTheme.pakistanGreen,
                       tooltip: AppStrings.get(isUrdu, 'recenter'),
                       onPressed: () =>
-                          _syncMapToSummary(summary, recenterCamera: true),
+                          _syncMapToSummary(effectiveSummary, recenterCamera: true),
                       child: const Icon(Icons.my_location_rounded),
                     ),
                   ),
@@ -433,17 +575,20 @@ class _GuardianLiveViewerScreenState
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (guardianState.error != null) ...[
+                  if (guardianState.error != null && !isOfflineSmsMode) ...[
                     _buildErrorBanner(guardianState.error!, isUrdu),
                     const SizedBox(height: AppTheme.spacingSmall),
                   ],
-                  if (summary == null && guardianState.isLoadingWardSummary)
+                  if (isOfflineSmsMode && offlineSms != null)
+                    _buildOfflineSmsBottomSummary(offlineSms, isUrdu)
+                  else if (effectiveSummary == null &&
+                      guardianState.isLoadingWardSummary)
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 32),
                       child: Center(child: CircularProgressIndicator()),
                     )
-                  else if (summary != null)
-                    _buildBottomSummary(summary, isUrdu),
+                  else if (effectiveSummary != null)
+                    _buildBottomSummary(effectiveSummary, isUrdu),
                 ],
               ),
             ),
@@ -491,6 +636,244 @@ class _GuardianLiveViewerScreenState
         Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
       },
       onMapCreated: _onMapCreated,
+    );
+  }
+
+  Widget _buildOfflineSmsTopBanner(
+    GuardianOfflineSmsState offlineSms,
+    bool isUrdu,
+  ) {
+    final timeSuffix = offlineSms.lastPacketTimeHhMm != null
+        ? ' (${offlineSms.lastPacketTimeHhMm})'
+        : '';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppTheme.primaryColor,
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusPill),
+        boxShadow: AppTheme.premiumShadow,
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.sms_failed_outlined, size: 17, color: Colors.white),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '${AppStrings.get(isUrdu, 'offline_sms_mode_banner')}$timeSuffix',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+                fontSize: 12,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOfflineSmsBottomSummary(
+    GuardianOfflineSmsState offlineSms,
+    bool isUrdu,
+  ) {
+    final currentArea = offlineSms.areaName?.trim().isNotEmpty == true
+        ? offlineSms.areaName!.trim()
+        : AppStrings.get(isUrdu, 'location_updating');
+    final destination = offlineSms.destinationLabel?.trim().isNotEmpty == true
+        ? offlineSms.destinationLabel!.trim()
+        : AppStrings.get(isUrdu, 'no_destination_set');
+    final isSignalWarning =
+        offlineSms.signalStatus == CellularSignalStatus.low ||
+        offlineSms.signalStatus == CellularSignalStatus.dropping;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (isSignalWarning) ...[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: offlineSms.signalStatus == CellularSignalStatus.dropping
+                  ? AppTheme.primaryColor.withValues(alpha: 0.1)
+                  : const Color(0xFFFEF3C7),
+              borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+              border: Border.all(
+                color: offlineSms.signalStatus == CellularSignalStatus.dropping
+                    ? AppTheme.primaryColor.withValues(alpha: 0.45)
+                    : AppTheme.warningColor.withValues(alpha: 0.45),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.signal_cellular_connected_no_internet_0_bar_rounded,
+                  size: 18,
+                  color: offlineSms.signalStatus == CellularSignalStatus.dropping
+                      ? AppTheme.primaryColor
+                      : const Color(0xFF92400E),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    offlineSms.signalStatus == CellularSignalStatus.dropping
+                        ? AppStrings.get(isUrdu, 'signal_warning_drop')
+                        : AppStrings.get(isUrdu, 'signal_warning_low'),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color:
+                          offlineSms.signalStatus ==
+                              CellularSignalStatus.dropping
+                          ? AppTheme.primaryColor
+                          : const Color(0xFF92400E),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppTheme.spacingSmall),
+        ],
+        Container(
+          padding: const EdgeInsets.all(AppTheme.spacingMedium),
+          decoration: BoxDecoration(
+            color: AppTheme.surfaceColor,
+            borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+            border: Border.all(
+              color: AppTheme.primaryColor.withValues(alpha: 0.4),
+            ),
+            boxShadow: AppTheme.premiumShadow,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                AppStrings.get(isUrdu, 'current_area_label'),
+                style: AppTheme.captionStyle.copyWith(fontSize: 11.5),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                currentArea,
+                style: AppTheme.bodyStyle.copyWith(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                AppStrings.get(isUrdu, 'destination_label'),
+                style: AppTheme.captionStyle.copyWith(fontSize: 11.5),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                destination,
+                style: AppTheme.bodyStyle.copyWith(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (offlineSms.historyStops.isNotEmpty) ...[
+          const SizedBox(height: AppTheme.spacingMedium),
+          Text(
+            AppStrings.get(isUrdu, 'day_stops_via_sms_title'),
+            style: AppTheme.titleStyle.copyWith(fontSize: 15.5),
+          ),
+          const SizedBox(height: AppTheme.spacingSmall),
+          Container(
+            padding: const EdgeInsets.all(AppTheme.spacingMedium),
+            decoration: BoxDecoration(
+              color: AppTheme.surfaceColor,
+              borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+              border: Border.all(
+                color: AppTheme.textSecondary.withValues(alpha: 0.12),
+              ),
+              boxShadow: AppTheme.premiumShadow,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (int i = 0; i < offlineSms.historyStops.length; i++)
+                  Padding(
+                    padding: EdgeInsets.only(
+                      bottom: i == offlineSms.historyStops.length - 1 ? 0 : 8,
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.pin_drop_outlined,
+                          size: 16,
+                          color: AppTheme.pakistanGreen,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            offlineSms.historyStops[i],
+                            style: AppTheme.bodyStyle.copyWith(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+        if (offlineSms.smsEventNotes.isNotEmpty) ...[
+          const SizedBox(height: AppTheme.spacingMedium),
+          Text(
+            AppStrings.get(isUrdu, 'sms_updates_title'),
+            style: AppTheme.titleStyle.copyWith(fontSize: 15.5),
+          ),
+          const SizedBox(height: AppTheme.spacingSmall),
+          Container(
+            padding: const EdgeInsets.all(AppTheme.spacingMedium),
+            decoration: BoxDecoration(
+              color: AppTheme.surfaceColor,
+              borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+              border: Border.all(
+                color: AppTheme.textSecondary.withValues(alpha: 0.12),
+              ),
+              boxShadow: AppTheme.premiumShadow,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (int i = 0; i < offlineSms.smsEventNotes.length; i++)
+                  Padding(
+                    padding: EdgeInsets.only(
+                      bottom: i == offlineSms.smsEventNotes.length - 1 ? 0 : 8,
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.only(top: 5),
+                          child: Icon(
+                            Icons.circle,
+                            size: 7,
+                            color: AppTheme.primaryColor,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            offlineSms.smsEventNotes[i],
+                            style: AppTheme.bodyStyle.copyWith(fontSize: 12.5),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ],
     );
   }
 

@@ -8,6 +8,7 @@ import 'package:rahbar/app/auth_gate.dart';
 import 'core/theme/app_theme.dart';
 import 'package:rahbar/services/hardware/hardware_emergency_trigger_service.dart';
 import 'package:rahbar/services/widgets/widget_communication_service.dart';
+import 'package:rahbar/application/guardian_offline_sms_controller.dart';
 import 'package:rahbar/application/locale_controller.dart';
 import 'package:rahbar/application/offline_map_controller.dart';
 import 'package:rahbar/application/offline_sos_sms_coordinator.dart';
@@ -31,6 +32,7 @@ Future<void> main() async {
   container.read(hardwareEmergencyTriggerServiceProvider);
   container.read(widgetCommunicationServiceProvider);
   container.read(offlineSosSmsCoordinatorProvider);
+  container.read(guardianOfflineSmsControllerProvider);
 
   runApp(
     UncontrolledProviderScope(

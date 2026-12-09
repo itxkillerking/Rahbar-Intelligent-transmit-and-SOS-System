@@ -225,6 +225,17 @@
   - [offline_sos_sms_coordinator_test.dart](file:///d:/Project-RahbAR-FYP/test/application/offline_sos_sms_coordinator_test.dart) *(added)* — Targeted tests covering online-SOS suppression, offline initial `HIST` + `SOS` + deterministic `_FakePeriodicTimer` batched trail, `3 -> 1` fading cellular signal `S:DROP` alert with cooldown, and immediate shutdown on reconnect or SOS resolution.
 - **Verification:** `flutter analyze --no-pub` and Python `py_compile` checks passed on modified/added files after signal-transition and test-determinism fixes (`flutter test` / `pytest` pending PowerShell run).
 
+---
+
+## Entry #19 — Phase 2 Batch 2B / Task 3B: Guardian Offline SOS SMS Parser & Live Map Plotting (`feat/phase2b-offline-sms`)
+- **Branch:** `feat/phase2b-offline-sms` | **Status:** Batch 2B Complete (Next: Batch 2C Smart Auto-Trip Detection, 5-Min Stop Popup & 24h Auto-Cleanup)
+- **Implemented:**
+  - [guardian_offline_sms_controller.dart](file:///d:/Project-RahbAR-FYP/lib/application/guardian_offline_sms_controller.dart) *(added)* & [main.dart](file:///d:/Project-RahbAR-FYP/lib/main.dart) — Added `GuardianOfflineSmsController` & `guardianOfflineSmsControllerProvider` (eagerly initialized in `main.dart`), draining buffered `RHB|` SMS, listening to live `incomingRahbarSmsStream`, enforcing strict normalized ward-only phone matching against `OfflineSmsRecipientCache`, and maintaining per-ward `trailPoints`, `areaName`, `destinationLabel`, `signalStatus`, `historyStops`, and `smsEventNotes`.
+  - [guardian_live_viewer_screen.dart](file:///d:/Project-RahbAR-FYP/lib/presentation/guardians/guardian_live_viewer_screen.dart) — Wired automatic Offline SMS Mode activation when online fetch fails or incoming SMS is newer/active, dynamically plotting the ward's SMS trail polyline + marker, showing `"Offline SMS Mode — Location updating every 2–3 min"`, cellular `LOW`/`DROP` warning badges, `"Day Stops (via SMS)"`, and chronological SMS updates, returning cleanly to Online Live Mode once fresher server fixes arrive.
+  - [guardian_screen.dart](file:///d:/Project-RahbAR-FYP/lib/presentation/guardians/guardian_screen.dart) & [locale_controller.dart](file:///d:/Project-RahbAR-FYP/lib/application/locale_controller.dart) — Added `"Offline SOS SMS Active"` alert badge on watched ward cards in **People I Protect**, compact **Offline SOS SMS Permissions** status/enable card (`hasSmsPermissions`/`requestSmsPermissions`), and bilingual EN/UR strings.
+  - [guardian_offline_sms_controller_test.dart](file:///d:/Project-RahbAR-FYP/test/application/guardian_offline_sms_controller_test.dart) *(added)* & [guardian_live_viewer_screen_test.dart](file:///d:/Project-RahbAR-FYP/test/presentation/guardian_live_viewer_screen_test.dart) — Added unit & widget tests verifying buffered + live ward SMS parsing, stranger SMS rejection, and live Offline SMS Mode UI/map updates.
+- **Verification:** `flutter analyze --no-pub` passed on all modified/added Dart files (including fix in `test/presentation/guardian_live_viewer_screen_test.dart` so offline `_ViewerFakeGuardianRepository.fetchOverview()` throws instead of overwriting `OfflineSmsRecipientCache` with empty wards; `flutter test` pending PowerShell run).
+
 
 
 

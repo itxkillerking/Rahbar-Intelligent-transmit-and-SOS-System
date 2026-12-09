@@ -294,6 +294,17 @@ class AppStrings {
     'evt_movement_stopped': 'Stopped moving',
     'evt_movement_resumed': 'Started moving',
     'evt_sos_activated': 'SOS Activated',
+    // Batch 2B Offline SOS SMS Mode
+    'offline_sms_mode_banner': 'Offline SMS Mode — Location updating every 2–3 min',
+    'signal_warning_low': 'Weak Cellular Signal (LOW)',
+    'signal_warning_drop': 'Signal Dropping — Last Known Location (DROP)',
+    'day_stops_via_sms_title': 'Day Stops (via SMS)',
+    'sms_updates_title': 'Offline SMS Updates',
+    'offline_sos_sms_active': 'Offline SOS SMS Active',
+    'offline_sms_perm_title': 'Offline SOS SMS Permissions',
+    'offline_sms_perm_ready': 'Offline SOS SMS ready',
+    'offline_sms_perm_needed': 'Allow SMS access for offline SOS alerts & live parsing',
+    'enable_sms_button': 'Enable',
   };
 
   static const Map<String, String> _ur = {
@@ -558,6 +569,17 @@ class AppStrings {
     'evt_movement_stopped': 'حرکت رک گئی',
     'evt_movement_resumed': 'دوبارہ چلنا شروع',
     'evt_sos_activated': 'SOS فعال ہوا',
+    // Batch 2B Offline SOS SMS Mode
+    'offline_sms_mode_banner': 'آف لائن ایس ایم ایس موڈ — لوکیشن ہر 2-3 منٹ میں اپ ڈیٹ ہو رہی ہے',
+    'signal_warning_low': 'کمزور موبائل سگنل (LOW)',
+    'signal_warning_drop': 'سگنل گر رہا ہے — آخری معلوم مقام (DROP)',
+    'day_stops_via_sms_title': 'دن کے پڑاؤ (بذریعہ ایس ایم ایس)',
+    'sms_updates_title': 'آف لائن ایس ایم ایس اپ ڈیٹس',
+    'offline_sos_sms_active': 'آف لائن SOS ایس ایم ایس فعال',
+    'offline_sms_perm_title': 'آف لائن SOS ایس ایم ایس اجازتیں',
+    'offline_sms_perm_ready': 'آف لائن SOS ایس ایم ایس تیار ہے',
+    'offline_sms_perm_needed': 'آف لائن SOS الرٹس اور وصولی کے لیے ایس ایم ایس کی اجازت دیں',
+    'enable_sms_button': 'فعال کریں',
   };
 
   static String get(bool isUrdu, String key) {
