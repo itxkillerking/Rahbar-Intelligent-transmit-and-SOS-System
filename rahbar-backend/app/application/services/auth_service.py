@@ -1,7 +1,7 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.application.services.otp_service import OTPService
-from app.domain.entities.user import User
+from app.domain.entities.user import User, generate_rahbar_account_number
 from app.domain.entities.session import DeviceSession
 from app.application.event_bus.dispatcher import dispatcher
 from app.domain.events.user_events import PhoneVerified, UserCreated, UserRegistered, UserLoggedIn
@@ -11,6 +11,16 @@ class AuthService:
     def __init__(self, db: AsyncSession, otp_service: OTPService):
         self.db = db
         self.otp_service = otp_service
+
+    async def _generate_unique_account_number(self) -> str:
+        for _ in range(5):
+            candidate = generate_rahbar_account_number()
+            existing = await self.db.execute(
+                select(User.id).where(User.rahbar_account_number == candidate)
+            )
+            if existing.scalar_one_or_none() is None:
+                return candidate
+        return generate_rahbar_account_number()
 
     async def verify_and_login(self, phone_number: str, raw_otp: str, ip_address: str = None) -> dict:
         # 1. Verify OTP
@@ -30,8 +40,10 @@ class AuthService:
 
             if not user:
                 is_new_user = True
+                account_number = await self._generate_unique_account_number()
                 user = User(
                     phone_number=phone_number,
+                    rahbar_account_number=account_number,
                     phone_verified=True,
                     profile_completed=False,
                 )

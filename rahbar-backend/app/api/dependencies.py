@@ -72,3 +72,15 @@ async def get_current_user(
             detail="Could not validate credentials",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+
+async def require_command_center(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    role = getattr(current_user, "role", "user")
+    if role not in ("command_center", "admin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Command Center privileges required",
+        )
+    return current_user

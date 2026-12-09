@@ -146,3 +146,13 @@
   - **Local & Backend Sync Schema:** SQLite `v2 -> v3 -> v4` migrations (`rahbar_tracking_database.dart`) and FastAPI/Alembic sync expansion (`b2c3d4e5f6a7_expand_trip_event_types_and_osm_nominatim.py`, `trip.py`, `trip_sync_service.py`).
 - **Verification:** `flutter analyze --no-pub` (0 issues) and targeted backend tests in `rahbar-backend/tests/test_api_trips.py`.
 
+---
+
+## Entry #12 — Phase 2 Batch 2A-1: Guardian Network, RBAC, View Audit & Live Viewer Summary (`feat/phase2-guardian-tracking`)
+- **Branch:** `feat/phase2-guardian-tracking`
+- **Implemented:**
+  - **User & Guardian Schema (`c3d4e5f6a7b8`):** Added `rahbar_account_number` (`RHB-XXXXXX` auto-generated + backfilled), `role`, and `live_share_enabled` on `users`, plus `guardian_links`, `emergency_contacts`, and `location_view_audit_logs`.
+  - **Services & RBAC:** Masked lookup (`account_number`/`phone`/`cnic`), invite/accept/reject/revoke, non-RAHBAR emergency contacts CRUD, `live_share_enabled` privacy toggle (`paused_by_user` redaction vs `sos_override`), Command Center `403` role guard, and mandatory view audit logging in `guardian_service.py` & `live_viewer_service.py` (fixed latest `place_label` selection by max `occurred_at_utc`).
+- **Verification:** FastAPI `py_compile` + `import app.main`, with targeted `test_api_guardians.py` unit coverage ready for `pytest`.
+
+
