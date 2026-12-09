@@ -444,3 +444,160 @@ async def test_trip_upsert_batch_idempotency_ownership_and_label_policy():
             assert list_other.json() == []
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_trip_events_batch_supports_gps_movement_events_and_osm_nominatim_upgrade():
+    db = InMemoryTripDb()
+    owner = _make_user()
+
+    async def override_db():
+        yield db
+
+    def override_user():
+        return owner
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_current_user] = override_user
+
+    trip_id = str(uuid.uuid4())
+    evt_gps_lost = str(uuid.uuid4())
+    evt_gps_restored = str(uuid.uuid4())
+    evt_stopped = str(uuid.uuid4())
+    evt_resumed = str(uuid.uuid4())
+    evt_temp = str(uuid.uuid4())
+    evt_offline_upgrade = str(uuid.uuid4())
+
+    t0 = datetime(2026, 12, 9, 10, 0, 0, tzinfo=timezone.utc)
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            trip_res = await ac.post(
+                "/api/v1/trips",
+                json={
+                    "trip_id": trip_id,
+                    "status": "active",
+                    "started_at_utc": t0.isoformat(),
+                    "created_at_utc": t0.isoformat(),
+                    "updated_at_utc": t0.isoformat(),
+                },
+            )
+            assert trip_res.status_code == 200
+
+            batch_res = await ac.post(
+                f"/api/v1/trips/{trip_id}/events/batch",
+                json={
+                    "events": [
+                        {
+                            "event_id": evt_gps_lost,
+                            "trip_id": trip_id,
+                            "event_type": "gps_lost",
+                            "occurred_at_utc": t0.isoformat(),
+                            "latitude": 31.5810,
+                            "longitude": 74.3505,
+                            "place_label": "Lahore, Punjab",
+                            "label_source": "approved_dataset",
+                        },
+                        {
+                            "event_id": evt_gps_restored,
+                            "trip_id": trip_id,
+                            "event_type": "gps_restored",
+                            "occurred_at_utc": (t0 + timedelta(seconds=15)).isoformat(),
+                            "latitude": 31.5818,
+                            "longitude": 74.3510,
+                            "place_label": "Near Sultanpura Station, Lahore",
+                            "label_source": "osm_nominatim",
+                            "resolved_at_utc": (t0 + timedelta(seconds=16)).isoformat(),
+                        },
+                        {
+                            "event_id": evt_stopped,
+                            "trip_id": trip_id,
+                            "event_type": "movement_stopped",
+                            "occurred_at_utc": (t0 + timedelta(seconds=90)).isoformat(),
+                            "latitude": 31.5818,
+                            "longitude": 74.3510,
+                            "place_label": "Near Sultanpura Station, Lahore",
+                            "label_source": "osm_nominatim",
+                        },
+                        {
+                            "event_id": evt_resumed,
+                            "trip_id": trip_id,
+                            "event_type": "movement_resumed",
+                            "occurred_at_utc": (t0 + timedelta(seconds=150)).isoformat(),
+                            "latitude": 31.5825,
+                            "longitude": 74.3520,
+                            "place_label": "GT Road, Lahore",
+                            "label_source": "osm_nominatim",
+                            "payload_json": {"stop_duration_sec": 60},
+                        },
+                        {
+                            "event_id": evt_temp,
+                            "trip_id": trip_id,
+                            "event_type": "trip_started",
+                            "occurred_at_utc": t0.isoformat(),
+                            "place_label": "Ephemeral Mapbox String",
+                            "label_source": "temporary_display",
+                        },
+                        {
+                            "event_id": evt_offline_upgrade,
+                            "trip_id": trip_id,
+                            "event_type": "trip_paused",
+                            "occurred_at_utc": (t0 + timedelta(seconds=200)).isoformat(),
+                            "place_label": "Lahore, Punjab",
+                            "label_source": "approved_dataset",
+                        },
+                    ]
+                },
+            )
+            assert batch_res.status_code == 200
+            assert set(batch_res.json()["accepted_ids"]) == {
+                evt_gps_lost,
+                evt_gps_restored,
+                evt_stopped,
+                evt_resumed,
+                evt_temp,
+                evt_offline_upgrade,
+            }
+            assert db.events[evt_gps_restored].label_source == "osm_nominatim"
+            assert db.events[evt_gps_restored].place_label == "Near Sultanpura Station, Lahore"
+            assert db.events[evt_stopped].event_type == "movement_stopped"
+            assert db.events[evt_resumed].payload_json == {"stop_duration_sec": 60}
+            assert db.events[evt_temp].place_label is None
+            assert db.events[evt_temp].label_source == "unresolved"
+
+            # Re-sync unresolved + offline approved_dataset events with osm_nominatim upgrade
+            upgrade_res = await ac.post(
+                f"/api/v1/trips/{trip_id}/events/batch",
+                json={
+                    "events": [
+                        {
+                            "event_id": evt_temp,
+                            "trip_id": trip_id,
+                            "event_type": "trip_started",
+                            "occurred_at_utc": t0.isoformat(),
+                            "place_label": "Bhobtian Chowk, Lahore",
+                            "label_source": "osm_nominatim",
+                            "resolved_at_utc": (t0 + timedelta(seconds=220)).isoformat(),
+                        },
+                        {
+                            "event_id": evt_offline_upgrade,
+                            "trip_id": trip_id,
+                            "event_type": "trip_paused",
+                            "occurred_at_utc": (t0 + timedelta(seconds=200)).isoformat(),
+                            "place_label": "Near Thokar Niaz Baig, Lahore",
+                            "label_source": "osm_nominatim",
+                            "resolved_at_utc": (t0 + timedelta(seconds=220)).isoformat(),
+                        },
+                    ]
+                },
+            )
+            assert upgrade_res.status_code == 200
+            assert set(upgrade_res.json()["accepted_ids"]) == {evt_temp, evt_offline_upgrade}
+            assert db.events[evt_temp].label_source == "osm_nominatim"
+            assert db.events[evt_temp].place_label == "Bhobtian Chowk, Lahore"
+            assert db.events[evt_offline_upgrade].label_source == "osm_nominatim"
+            assert db.events[evt_offline_upgrade].place_label == "Near Thokar Niaz Baig, Lahore"
+    finally:
+        app.dependency_overrides.clear()
+

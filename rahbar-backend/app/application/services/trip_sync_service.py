@@ -346,7 +346,7 @@ class TripSyncService:
                     existing_row.label_source == "unresolved"
                     or (
                         existing_row.label_source == "approved_dataset"
-                        and clean_source == "permanent_mapbox"
+                        and clean_source in ("permanent_mapbox", "osm_nominatim")
                     )
                 )
                 if can_upgrade_label:

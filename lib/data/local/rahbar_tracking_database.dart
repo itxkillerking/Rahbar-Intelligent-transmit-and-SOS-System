@@ -4,7 +4,7 @@ import 'package:sqflite/sqflite.dart';
 /// Instance-scoped SQLite database manager for RAHBAR trip history and outbox.
 class RahbarTrackingDatabase {
   static const String databaseFileName = 'rahbar_tracking_v1.db';
-  static const int databaseVersion = 2;
+  static const int databaseVersion = 4;
 
   final DatabaseFactory? _databaseFactoryOverride;
   final String? _databasePathOverride;
@@ -123,35 +123,7 @@ class RahbarTrackingDatabase {
       )
     ''');
 
-    await db.execute('''
-      CREATE TABLE trip_events (
-        event_id TEXT PRIMARY KEY,
-        trip_id TEXT NOT NULL REFERENCES trips(trip_id) ON DELETE CASCADE,
-        owner_user_id TEXT NOT NULL,
-        event_type TEXT NOT NULL CHECK (
-          event_type IN (
-            'trip_started', 'destination_changed', 'route_deviation',
-            'route_recalculated', 'trip_paused', 'trip_resumed',
-            'trip_stopped', 'trip_completed', 'network_lost',
-            'network_restored', 'sos_activated'
-          )
-        ),
-        occurred_at_utc TEXT NOT NULL,
-        latitude REAL,
-        longitude REAL,
-        place_label TEXT,
-        label_source TEXT NOT NULL DEFAULT 'unresolved',
-        resolved_at_utc TEXT,
-        old_value TEXT,
-        new_value TEXT,
-        route_version_before INTEGER,
-        route_version_after INTEGER,
-        payload_json TEXT,
-        sync_status TEXT NOT NULL DEFAULT 'pending' CHECK (
-          sync_status IN ('pending', 'uploading', 'synced', 'retry_required')
-        )
-      )
-    ''');
+    await db.execute(_createTripEventsTableSql('trip_events'));
 
     await db.execute('''
       CREATE TABLE sync_outbox (
@@ -193,11 +165,101 @@ class RahbarTrackingDatabase {
     );
   }
 
+  String _createTripEventsTableSql(String tableName) {
+    return '''
+      CREATE TABLE $tableName (
+        event_id TEXT PRIMARY KEY,
+        trip_id TEXT NOT NULL REFERENCES trips(trip_id) ON DELETE CASCADE,
+        owner_user_id TEXT NOT NULL,
+        event_type TEXT NOT NULL CHECK (
+          event_type IN (
+            'trip_started', 'destination_changed', 'route_deviation',
+            'route_recalculated', 'trip_paused', 'trip_resumed',
+            'trip_stopped', 'trip_completed', 'network_lost',
+            'network_restored', 'gps_lost', 'gps_restored',
+            'movement_stopped', 'movement_resumed', 'sos_activated'
+          )
+        ),
+        occurred_at_utc TEXT NOT NULL,
+        latitude REAL,
+        longitude REAL,
+        place_label TEXT,
+        label_source TEXT NOT NULL DEFAULT 'unresolved' CHECK (
+          label_source IN (
+            'approved_dataset', 'offline_geonames', 'offline_search',
+            'permanent_mapbox', 'permanent_geocoding', 'osm_nominatim',
+            'unresolved'
+          )
+        ),
+        resolved_at_utc TEXT,
+        old_value TEXT,
+        new_value TEXT,
+        route_version_before INTEGER,
+        route_version_after INTEGER,
+        payload_json TEXT,
+        sync_status TEXT NOT NULL DEFAULT 'pending' CHECK (
+          sync_status IN ('pending', 'uploading', 'synced', 'retry_required')
+        )
+      )
+    ''';
+  }
+
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
     if (oldVersion < 2) {
       await db.execute(
         'ALTER TABLE trip_events ADD COLUMN resolved_at_utc TEXT',
       );
+    }
+    if (oldVersion < 4) {
+      await _recreateTripEventsTable(db);
+    }
+  }
+
+  Future<void> _recreateTripEventsTable(Database db) async {
+    await db.execute('PRAGMA foreign_keys = OFF');
+    try {
+      await db.execute('DROP TABLE IF EXISTS trip_events_v4');
+      await db.execute(_createTripEventsTableSql('trip_events_v4'));
+      await db.execute('''
+        INSERT INTO trip_events_v4 (
+          event_id, trip_id, owner_user_id, event_type, occurred_at_utc,
+          latitude, longitude, place_label, label_source, resolved_at_utc,
+          old_value, new_value, route_version_before, route_version_after,
+          payload_json, sync_status
+        )
+        SELECT
+          event_id,
+          trip_id,
+          owner_user_id,
+          event_type,
+          occurred_at_utc,
+          latitude,
+          longitude,
+          place_label,
+          CASE
+            WHEN label_source IN (
+              'approved_dataset', 'offline_geonames', 'offline_search',
+              'permanent_mapbox', 'permanent_geocoding', 'osm_nominatim',
+              'unresolved'
+            ) THEN label_source
+            ELSE 'unresolved'
+          END,
+          resolved_at_utc,
+          old_value,
+          new_value,
+          route_version_before,
+          route_version_after,
+          payload_json,
+          sync_status
+        FROM trip_events
+      ''');
+      await db.execute('DROP TABLE trip_events');
+      await db.execute('ALTER TABLE trip_events_v4 RENAME TO trip_events');
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_trip_events_trip_time ON trip_events(trip_id, occurred_at_utc ASC)',
+      );
+    } finally {
+      await db.execute('PRAGMA foreign_keys = ON');
     }
   }
 

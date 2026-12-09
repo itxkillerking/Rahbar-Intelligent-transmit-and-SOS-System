@@ -324,4 +324,38 @@ void main() {
     expect(hydration.initialAuthState?.status, AuthState.unauthenticated);
     await db.close();
   });
+
+  test('slow KeyStore timeout stays in checkingSession splash without flashing OTP/login', () async {
+    SharedPreferences.setMockInitialValues({});
+    final mockStorage = _MockTokenStorage();
+    when(() => mockStorage.getRefreshToken()).thenAnswer(
+      (_) => Future<String?>.delayed(
+        const Duration(milliseconds: 1200),
+        () => _validJwt(expUtc: DateTime.now().toUtc().add(const Duration(days: 5))),
+      ),
+    );
+    when(() => mockStorage.getCachedProfile()).thenAnswer((_) async => null);
+
+    final db = RahbarTrackingDatabase(
+      databaseFactoryOverride: databaseFactoryFfi,
+      databasePathOverride: ':memory:',
+    );
+    final gazetteer = OfflinePakistanGazetteer(
+      loadAssetJson: () async => jsonEncode({'admin1': {}, 'places': []}),
+    );
+
+    final hydration = await StartupHydrator.preload(
+      tokenStorage: mockStorage,
+      connectivityService: _StubConnectivity(),
+      offlineMapRepository: _SlowOfflineMapRepository(),
+      offlineGazetteer: gazetteer,
+      database: db,
+      locationService: _StubLocationService(),
+      deferNonCriticalWork: true,
+    );
+
+    expect(hydration.initialAuthState?.status, AuthState.checkingSession);
+    expect(gazetteer.isLoaded, isFalse);
+    await db.close();
+  });
 }

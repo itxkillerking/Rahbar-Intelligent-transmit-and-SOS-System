@@ -1087,6 +1087,7 @@ void main() {
     );
     await controller.updateLocation();
     expect(await controller.startTracking(), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 45));
     await _pumpMicrotasks(controller);
     final tripId = container.read(telemetryControllerProvider).activeTripId!;
 
@@ -1324,6 +1325,289 @@ void main() {
           .read(telemetryControllerProvider.notifier)
           .refreshPersistenceSummary();
       routedContainer.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  });
+
+  test('GPS watchdog sets isGpsSignalLost, logs single gps_lost, and logs gps_restored on fresh fix', () async {
+    final watchdogContainer = ProviderContainer(
+      overrides: [
+        locationServiceProvider.overrideWithValue(fakeLocationService),
+        connectivityServiceProvider.overrideWithValue(fakeConnectivityService),
+        reverseGeocodingServiceProvider.overrideWithValue(fakeReverseGeocoding),
+        tripSyncGatewayProvider.overrideWithValue(fakeTripSyncGateway),
+        trackingDatabaseProvider.overrideWith((ref) {
+          final db = RahbarTrackingDatabase(
+            databaseFactoryOverride: databaseFactoryFfi,
+            databasePathOverride: dbPath,
+          );
+          ref.onDispose(db.close);
+          return db;
+        }),
+        trackingOwnerIdResolverProvider.overrideWithValue(
+          () async => 'owner-uuid-123',
+        ),
+        activeOfflinePackageResolverProvider.overrideWithValue(
+          (_) => 'pk-punjab-lahore',
+        ),
+        telemetryControllerProvider.overrideWith(
+          (ref) => TelemetryController(
+            ref,
+            gpsLossTimeout: const Duration(milliseconds: 180),
+          ),
+        ),
+      ],
+    );
+
+    try {
+      final controller = watchdogContainer.read(telemetryControllerProvider.notifier);
+      await _pumpMicrotasks(controller);
+
+      final t0 = DateTime.utc(2026, 12, 9, 10, 0, 0);
+      fakeLocationService.singleFixResult = LocationFix(
+        latitude: 31.5200,
+        longitude: 74.3500,
+        accuracyMeters: 6.0,
+        timestamp: t0,
+        provider: 'gps',
+      );
+      await controller.updateLocation();
+      expect(await controller.startTracking(), isTrue);
+      await _pumpMicrotasks(controller);
+      final tripId = watchdogContainer.read(telemetryControllerProvider).activeTripId!;
+
+      // Wait past 180ms watchdog timeout without new fixes
+      await Future<void>.delayed(const Duration(milliseconds: 230));
+      await _pumpMicrotasks(controller);
+      expect(watchdogContainer.read(telemetryControllerProvider).isGpsSignalLost, isTrue);
+
+      // Waiting further must not emit duplicate gps_lost events
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await _pumpMicrotasks(controller);
+
+      // Fresh valid fix clears banner, resets watchdog, and logs gps_restored
+      fakeLocationService.emitFix(
+        LocationFix(
+          latitude: 31.5818,
+          longitude: 74.3510,
+          accuracyMeters: 7.0,
+          timestamp: t0.add(const Duration(seconds: 12)),
+          provider: 'gps',
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 45));
+      await _pumpMicrotasks(controller);
+
+      expect(watchdogContainer.read(telemetryControllerProvider).isGpsSignalLost, isFalse);
+
+      final summary = watchdogContainer
+          .read(telemetryControllerProvider)
+          .tripHistory
+          .firstWhere((t) => t.trip.tripId == tripId);
+      final lostEvents = summary.events
+          .where((e) => e.eventType == TripEventType.gpsLost)
+          .toList();
+      final restoredEvents = summary.events
+          .where((e) => e.eventType == TripEventType.gpsRestored)
+          .toList();
+
+      expect(lostEvents.length, 1);
+      expect(lostEvents.single.latitude, 31.5200);
+      expect(lostEvents.single.longitude, 74.3500);
+      expect(restoredEvents.length, 1);
+      expect(restoredEvents.single.latitude, 31.5818);
+      expect(restoredEvents.single.longitude, 74.3510);
+    } finally {
+      watchdogContainer.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  });
+
+  test('offline approved_dataset trip events upgrade to osm_nominatim in SQLite on reconnect', () async {
+    fakeReverseGeocoding.nextOfflineDatasetLabel = ResolvedPlaceLabel(
+      displayLabel: 'Lahore, Punjab',
+      city: 'Lahore',
+      source: PlaceLabelSource.approvedDataset,
+      resolvedAtUtc: DateTime.utc(2026, 12, 9, 10, 5, 0),
+    );
+    fakeReverseGeocoding.nextLabel = ResolvedPlaceLabel(
+      displayLabel: 'Near Sultanpura Station, Lahore',
+      neighborhood: 'Sultanpura Station',
+      city: 'Lahore',
+      source: PlaceLabelSource.osmNominatim,
+      resolvedAtUtc: DateTime.utc(2026, 12, 9, 10, 6, 0),
+    );
+
+    final controller = container.read(telemetryControllerProvider.notifier);
+    await _pumpMicrotasks(controller);
+
+    fakeConnectivityService.currentResults = [ConnectivityResult.none];
+    controller.setOffline();
+    await _pumpMicrotasks(controller);
+
+    fakeLocationService.singleFixResult = LocationFix(
+      latitude: 31.5818,
+      longitude: 74.3510,
+      accuracyMeters: 6.0,
+      timestamp: DateTime.utc(2026, 12, 9, 10, 5, 0),
+      provider: 'gps',
+    );
+    await controller.updateLocation();
+    expect(await controller.startTracking(), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 45));
+    await _pumpMicrotasks(controller);
+    final tripId = container.read(telemetryControllerProvider).activeTripId!;
+
+    final offlineSummary = container
+        .read(telemetryControllerProvider)
+        .tripHistory
+        .firstWhere((t) => t.trip.tripId == tripId);
+    final offlineStart = offlineSummary.events.firstWhere(
+      (e) => e.eventType == TripEventType.tripStarted,
+    );
+    expect(offlineStart.placeLabel, 'Lahore, Punjab');
+    expect(offlineStart.labelSource, 'approved_dataset');
+
+    // Reconnect and sync -> upgrades offline approved_dataset event to osm_nominatim
+    fakeConnectivityService.currentResults = [ConnectivityResult.wifi];
+    controller.setOnline();
+    await controller.syncNow();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    await controller.refreshPersistenceSummary();
+
+    final upgradedSummary = container
+        .read(telemetryControllerProvider)
+        .tripHistory
+        .firstWhere((t) => t.trip.tripId == tripId);
+    final upgradedStart = upgradedSummary.events.firstWhere(
+      (e) => e.eventType == TripEventType.tripStarted,
+    );
+    expect(upgradedStart.placeLabel, 'Near Sultanpura Station, Lahore');
+    expect(upgradedStart.labelSource, 'osm_nominatim');
+  });
+
+  test('selectDestinationByCoordinates sets destination & route pre-trip and logs destination_changed mid-trip', () async {
+    final fakeSearch = FakeDestinationSearchService();
+    final fakeRouting = FakeRouteCalculationService();
+    final initialRoutePoints = <LatLngPoint>[
+      const LatLngPoint(latitude: 31.5200, longitude: 74.3500),
+      const LatLngPoint(latitude: 31.5300, longitude: 74.3500),
+    ];
+    fakeRouting.nextRoute = CalculatedRouteResult(
+      coordinates: initialRoutePoints,
+      geometryJson: CalculatedRouteResult.encodeLineStringGeometry(
+        initialRoutePoints,
+      ),
+      distanceMeters: 1400.0,
+      durationSeconds: 170.0,
+      routerOrigin: 'mapbox_directions_v5',
+    );
+    fakeReverseGeocoding.nextLabel = ResolvedPlaceLabel(
+      displayLabel: 'Near Liberty Market, Lahore',
+      city: 'Lahore',
+      source: PlaceLabelSource.osmNominatim,
+      resolvedAtUtc: DateTime.utc(2026, 12, 9, 12, 0, 0),
+    );
+
+    final pinContainer = ProviderContainer(
+      overrides: [
+        locationServiceProvider.overrideWithValue(fakeLocationService),
+        connectivityServiceProvider.overrideWithValue(fakeConnectivityService),
+        reverseGeocodingServiceProvider.overrideWithValue(fakeReverseGeocoding),
+        destinationSearchServiceProvider.overrideWithValue(fakeSearch),
+        routeCalculationServiceProvider.overrideWithValue(fakeRouting),
+        tripSyncGatewayProvider.overrideWithValue(fakeTripSyncGateway),
+        trackingDatabaseProvider.overrideWith((ref) {
+          final db = RahbarTrackingDatabase(
+            databaseFactoryOverride: databaseFactoryFfi,
+            databasePathOverride: dbPath,
+          );
+          ref.onDispose(db.close);
+          return db;
+        }),
+        trackingOwnerIdResolverProvider.overrideWithValue(
+          () async => 'owner-uuid-pin',
+        ),
+        activeOfflinePackageResolverProvider.overrideWithValue(
+          (_) => 'pk-punjab-lahore',
+        ),
+      ],
+    );
+
+    try {
+      final controller = pinContainer.read(telemetryControllerProvider.notifier);
+      await _pumpMicrotasks(controller);
+
+      fakeLocationService.singleFixResult = LocationFix(
+        latitude: 31.5200,
+        longitude: 74.3500,
+        accuracyMeters: 6.0,
+        timestamp: DateTime.utc(2026, 12, 9, 12, 0, 0),
+        provider: 'gps',
+      );
+      await controller.updateLocation();
+
+      // Pre-trip map pin selection resolves label and previews route
+      final preSelected = await controller.selectDestinationByCoordinates(
+        31.5300,
+        74.3500,
+      );
+      expect(preSelected.displayLabel, 'Near Liberty Market, Lahore');
+      expect(
+        pinContainer.read(telemetryControllerProvider).selectedDestination?.latitude,
+        31.5300,
+      );
+      expect(
+        pinContainer.read(telemetryControllerProvider).activeRoute?.distanceMeters,
+        1400.0,
+      );
+
+      // Start trip -> appends v1 route
+      expect(await controller.startTracking(), isTrue);
+      await _pumpMicrotasks(controller);
+      final tripId = pinContainer.read(telemetryControllerProvider).activeTripId!;
+      expect(pinContainer.read(telemetryControllerProvider).currentRouteVersion, 1);
+
+      // Mid-trip map pin drop with unresolved label -> uses honest Pinned location fallback + appends v2
+      fakeReverseGeocoding.nextLabel = const ResolvedPlaceLabel.unresolved();
+      final changedRoutePoints = <LatLngPoint>[
+        const LatLngPoint(latitude: 31.5200, longitude: 74.3500),
+        const LatLngPoint(latitude: 31.5450, longitude: 74.3600),
+      ];
+      fakeRouting.nextRoute = CalculatedRouteResult(
+        coordinates: changedRoutePoints,
+        geometryJson: CalculatedRouteResult.encodeLineStringGeometry(
+          changedRoutePoints,
+        ),
+        distanceMeters: 2600.0,
+        durationSeconds: 310.0,
+        routerOrigin: 'mapbox_directions_v5',
+      );
+
+      final midSelected = await controller.selectDestinationByCoordinates(
+        31.5450,
+        74.3600,
+      );
+      await _pumpMicrotasks(controller);
+
+      expect(midSelected.name, 'Pinned location');
+      expect(midSelected.displayLabel, 'Pinned location (31.5450, 74.3600)');
+      expect(pinContainer.read(telemetryControllerProvider).currentRouteVersion, 2);
+
+      final summary = pinContainer
+          .read(telemetryControllerProvider)
+          .tripHistory
+          .firstWhere((t) => t.trip.tripId == tripId);
+      expect(summary.routes.map((r) => r.versionNo).toList(), [1, 2]);
+      expect(
+        summary.events.where((e) => e.eventType == TripEventType.destinationChanged).length,
+        2,
+      );
+    } finally {
+      await pinContainer
+          .read(telemetryControllerProvider.notifier)
+          .refreshPersistenceSummary();
+      pinContainer.dispose();
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
   });

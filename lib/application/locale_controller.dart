@@ -195,6 +195,20 @@ class AppStrings {
     'complete_trip': 'Complete Trip',
     'arrival_prompt': 'You are within 50 m of your destination.',
     'route_eta': 'ETA',
+    // Optional travel mode selector
+    'travel_mode': 'Marker Style',
+    'mode_auto_arrow': 'Auto',
+    'mode_train': 'Train',
+    'mode_bus': 'Bus',
+    'mode_bike': 'Bike',
+    'mode_car': 'Car',
+    'gps_signal_lost_banner': 'GPS signal lost (underground or blocked) — reconnecting...',
+    'search_or_long_press_hint': 'Search or long-press map to drop a pin',
+    'offline_nav_not_ready_area': 'Offline navigation is not ready for this area. Download the required map before travelling.',
+    'offline_route_outside_coverage': 'Offline route data does not cover this area. A new route may not be available without internet.',
+    'stopped_moving_near': 'Stopped moving near',
+    'started_moving_near': 'Started moving near',
+    'stopped_for_prefix': 'stopped',
   };
 
   static const Map<String, String> _ur = {
@@ -360,6 +374,20 @@ class AppStrings {
     'complete_trip': 'سفر مکمل کریں',
     'arrival_prompt': 'آپ اپنی منزل کے 50 میٹر کے اندر پہنچ چکے ہیں۔',
     'route_eta': 'متوقع وقت',
+    // Optional travel mode selector
+    'travel_mode': 'نشان کی قسم',
+    'mode_auto_arrow': 'آٹو (تیر)',
+    'mode_train': 'ٹرین',
+    'mode_bus': 'بس',
+    'mode_bike': 'بائیک',
+    'mode_car': 'کار',
+    'gps_signal_lost_banner': 'GPS سگنل منقطع ہو گیا (زیر زمین یا رکاوٹ) — دوبارہ جڑ رہا ہے...',
+    'search_or_long_press_hint': 'تلاش کریں یا پن لگانے کے لیے نقشے کو دیر تک دبائیں',
+    'offline_nav_not_ready_area': 'اس علاقے کے لیے آف لائن نیویگیشن تیار نہیں ہے۔ سفر سے پہلے مطلوبہ نقشہ ڈاؤن لوڈ کریں۔',
+    'offline_route_outside_coverage': 'آف لائن راستے کا ڈیٹا اس علاقے کا احاطہ نہیں کرتا۔ انٹرنیٹ کے بغیر نیا راستہ دستیاب نہیں ہو سکتا۔',
+    'stopped_moving_near': 'حرکت رکی قریب',
+    'started_moving_near': 'دوبارہ چلنا شروع قریب',
+    'stopped_for_prefix': 'رکاوٹ',
   };
 
   static String get(bool isUrdu, String key) {

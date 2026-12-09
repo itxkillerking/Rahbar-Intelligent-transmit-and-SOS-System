@@ -1,6 +1,7 @@
 enum PlaceLabelSource {
   temporaryDisplay('temporary_display'),
   permanentMapbox('permanent_mapbox'),
+  osmNominatim('osm_nominatim'),
   offlineSearch('offline_search'),
   approvedDataset('approved_dataset'),
   unresolved('unresolved');
@@ -9,6 +10,9 @@ enum PlaceLabelSource {
   const PlaceLabelSource(this.dbValue);
 
   static PlaceLabelSource fromDbValue(String value) {
+    if (value == 'offline_geonames') {
+      return PlaceLabelSource.approvedDataset;
+    }
     for (final source in PlaceLabelSource.values) {
       if (source.dbValue == value) return source;
     }

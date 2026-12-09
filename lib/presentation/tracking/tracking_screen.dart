@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -16,8 +19,11 @@ import '../../domain/models/emergency_status.dart';
 import '../../domain/models/location_fix.dart';
 import '../../domain/models/offline_map_package.dart';
 import '../../domain/models/place_label.dart';
+import '../../domain/models/routing_models.dart';
 import '../../domain/models/sync_models.dart';
 import '../../domain/models/tracking_persistence_models.dart';
+import '../../domain/services/offline_coverage_checker.dart';
+import '../../domain/services/route_deviation_detector.dart';
 import '../shared/components/premium_header.dart';
 import '../shared/widgets/status_chip.dart';
 import 'offline_maps_screen.dart';
@@ -66,11 +72,18 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
   CircleAnnotation? _puckHaloAnnotation;
   CircleAnnotationManager? _puckManager;
   CircleAnnotation? _puckAnnotation;
+  PointAnnotationManager? _movingArrowManager;
+  PointAnnotation? _movingArrowAnnotation;
+  PointAnnotationManager? _movingBadgeManager;
+  PointAnnotation? _movingBadgeAnnotation;
   CircleAnnotationManager? _destinationPinManager;
   CircleAnnotation? _destinationPinAnnotation;
   CircleAnnotationManager? _destinationInnerDotManager;
   CircleAnnotation? _destinationInnerDotAnnotation;
   String? _lastFittedRouteGeometryJson;
+  LatLngPoint? _lastRenderedMarkerPoint;
+  double _lastHeadingDegrees = 0.0;
+  final Map<String, Uint8List> _markerPngCache = <String, Uint8List>{};
   StreamSubscription<MapContentGestureContext>? _panGestureSub;
   StreamSubscription<MapContentGestureContext>? _zoomGestureSub;
   final TextEditingController _searchController = TextEditingController();
@@ -78,6 +91,8 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
   final ScrollController _scrollController = ScrollController();
   final GlobalKey _searchCardKey = GlobalKey();
   bool _isUpdatingPuck = false;
+  bool _pendingPuckSync = false;
+  Future<void>? _markerPreloadFuture;
   bool _isUpdatingRouteOverlay = false;
   String? _mapErrorNotice;
 
@@ -133,6 +148,10 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
     _puckHaloManager = null;
     _puckAnnotation = null;
     _puckManager = null;
+    _movingArrowAnnotation = null;
+    _movingArrowManager = null;
+    _movingBadgeAnnotation = null;
+    _movingBadgeManager = null;
     _routeCasingAnnotation = null;
     _routeCasingManager = null;
     _routeLineAnnotation = null;
@@ -142,6 +161,13 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
     _destinationInnerDotAnnotation = null;
     _destinationInnerDotManager = null;
     _lastFittedRouteGeometryJson = null;
+    _lastRenderedMarkerPoint = null;
+    final map = _mapboxMap;
+    if (map != null) {
+      try {
+        map.removeInteraction('tracking_pin_long_tap');
+      } catch (_) {}
+    }
     _mapboxMap = null;
     super.dispose();
   }
@@ -165,6 +191,26 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
             .pauseCameraAutoFollow();
       }
     });
+    try {
+      map.removeInteraction('tracking_pin_long_tap');
+    } catch (_) {}
+    map.addInteraction(
+      LongTapInteraction.onMap((MapContentGestureContext context) {
+        if (!mounted) return;
+        final lat = context.point.coordinates.lat.toDouble();
+        final lng = context.point.coordinates.lng.toDouble();
+        _searchFocusNode.unfocus();
+        ref
+            .read(telemetryControllerProvider.notifier)
+            .selectDestinationByCoordinates(lat, lng)
+            .then((selected) {
+          if (mounted) {
+            _searchController.text = selected.name;
+          }
+        });
+      }),
+      interactionID: 'tracking_pin_long_tap',
+    );
 
     final telemetryState = ref.read(telemetryControllerProvider);
     final emergencyState = ref.read(emergencyControllerProvider);
@@ -203,10 +249,37 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
     }
     _puckHaloManager ??= await map.annotations.createCircleAnnotationManager();
     _puckManager ??= await map.annotations.createCircleAnnotationManager();
+    if (_movingArrowManager == null) {
+      _movingArrowManager =
+          await map.annotations.createPointAnnotationManager();
+      await _movingArrowManager!.setIconAllowOverlap(true);
+      await _movingArrowManager!
+          .setIconRotationAlignment(IconRotationAlignment.MAP);
+      await _movingArrowManager!.setIconAnchor(IconAnchor.CENTER);
+    }
+    if (_movingBadgeManager == null) {
+      _movingBadgeManager =
+          await map.annotations.createPointAnnotationManager();
+      await _movingBadgeManager!.setIconAllowOverlap(true);
+      await _movingBadgeManager!
+          .setIconRotationAlignment(IconRotationAlignment.VIEWPORT);
+      await _movingBadgeManager!.setIconAnchor(IconAnchor.CENTER);
+    }
     _destinationPinManager ??=
         await map.annotations.createCircleAnnotationManager();
     _destinationInnerDotManager ??=
         await map.annotations.createCircleAnnotationManager();
+    unawaited(_preloadMarkerIcons());
+  }
+
+  Future<void> _preloadMarkerIcons() {
+    return _markerPreloadFuture ??= Future.wait<Uint8List>(<Future<Uint8List>>[
+      _getOrRenderMarkerPng('nav_arrow'),
+      _getOrRenderMarkerPng('heading_cone'),
+      for (final mode in TravelMode.values)
+        if (mode != TravelMode.autoArrow)
+          _getOrRenderMarkerPng('badge_${mode.key}'),
+    ]).then((_) {}, onError: (_) {});
   }
 
   Future<void> _syncMapToState(
@@ -220,9 +293,25 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
     await _ensureAnnotationManagers(map);
 
     final fix = telemetryState.displayFix;
+    final route = telemetryState.activeRoute;
+    RouteSnapTrimResult? snapTrim;
+    if (fix != null && route != null && route.coordinates.isNotEmpty) {
+      snapTrim = RouteDeviationDetector.projectAndTrimRoute(
+        latitude: fix.latitude,
+        longitude: fix.longitude,
+        polyline: route.coordinates,
+      );
+    }
+
     if (fix != null) {
+      final visualPoint = (snapTrim != null && snapTrim.shouldSnapMarker)
+          ? snapTrim.snappedPoint
+          : LatLngPoint(latitude: fix.latitude, longitude: fix.longitude);
       await _updateLivePuck(
         fix: fix,
+        visualPoint: visualPoint,
+        travelMode: telemetryState.travelMode,
+        isTrackingActive: telemetryState.isTrackingActive,
         isSosActive: isSosActive,
         isWeakSignal: telemetryState.isWeakSignal,
       );
@@ -230,6 +319,7 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
 
     final didFitRoute = await _updateRouteAndDestinationOverlay(
       telemetryState,
+      snapTrim: snapTrim,
       fitCameraIfChanged: true,
     );
 
@@ -255,16 +345,26 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
 
   Future<void> _updateLivePuck({
     required LocationFix fix,
+    required LatLngPoint visualPoint,
+    required TravelMode travelMode,
+    required bool isTrackingActive,
     required bool isSosActive,
     required bool isWeakSignal,
   }) async {
     final map = _mapboxMap;
-    if (map == null || _isUpdatingPuck) return;
+    if (map == null) return;
+    if (_isUpdatingPuck) {
+      _pendingPuckSync = true;
+      return;
+    }
 
     _isUpdatingPuck = true;
+    await _preloadMarkerIcons();
     try {
       await _ensureAnnotationManagers(map);
-      final point = Point(coordinates: Position(fix.longitude, fix.latitude));
+      final point = Point(
+        coordinates: Position(visualPoint.longitude, visualPoint.latitude),
+      );
       final dotColor = isSosActive
           ? AppTheme.primaryColor.toARGB32()
           : _googleBlueDot.toARGB32();
@@ -289,31 +389,292 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
         await _puckHaloManager!.update(_puckHaloAnnotation!);
       }
 
-      if (_puckAnnotation == null) {
-        _puckAnnotation = await _puckManager!.create(
-          CircleAnnotationOptions(
-            geometry: point,
-            circleRadius: 8.5,
-            circleColor: dotColor,
-            circleStrokeColor: Colors.white.toARGB32(),
-            circleStrokeWidth: 3.0,
-          ),
+      // Compute heading cleanly from hardware bearing or displacement vector.
+      final hasHardwareHeading =
+          fix.headingDegrees != null &&
+          fix.headingDegrees!.isFinite &&
+          fix.headingDegrees! >= 0;
+      double effectiveHeading = _lastHeadingDegrees;
+      double displacementMeters = 0.0;
+      if (_lastRenderedMarkerPoint != null) {
+        displacementMeters = RouteDeviationDetector.haversineMeters(
+          _lastRenderedMarkerPoint!.latitude,
+          _lastRenderedMarkerPoint!.longitude,
+          visualPoint.latitude,
+          visualPoint.longitude,
         );
+      }
+      if (hasHardwareHeading) {
+        effectiveHeading = fix.headingDegrees! % 360.0;
+      } else if (_lastRenderedMarkerPoint != null && displacementMeters >= 2.0) {
+        effectiveHeading = _computeBearingDegrees(
+          _lastRenderedMarkerPoint!,
+          visualPoint,
+        );
+      }
+      _lastHeadingDegrees = effectiveHeading;
+      _lastRenderedMarkerPoint = visualPoint;
+
+      final speedMps = fix.speedMetersPerSec;
+      final bool isMoving = !isSosActive &&
+          ((speedMps != null && speedMps >= 1.5) ||
+              (speedMps == null &&
+                  isTrackingActive &&
+                  hasHardwareHeading &&
+                  displacementMeters >= 2.0));
+      final bool showCustomModeBadge =
+          !isSosActive && travelMode != TravelMode.autoArrow;
+      final bool showAutoArrow =
+          !isSosActive && travelMode == TravelMode.autoArrow && isMoving;
+
+      if (showCustomModeBadge || showAutoArrow) {
+        if (_puckAnnotation != null && _puckManager != null) {
+          await _puckManager!.delete(_puckAnnotation!);
+          _puckAnnotation = null;
+        }
+
+        if (travelMode == TravelMode.autoArrow) {
+          if (_movingBadgeAnnotation != null && _movingBadgeManager != null) {
+            await _movingBadgeManager!.delete(_movingBadgeAnnotation!);
+            _movingBadgeAnnotation = null;
+          }
+          final arrowBytes = await _getOrRenderMarkerPng('nav_arrow');
+          if (_movingArrowAnnotation == null) {
+            _movingArrowAnnotation = await _movingArrowManager!.create(
+              PointAnnotationOptions(
+                geometry: point,
+                image: arrowBytes,
+                iconRotate: effectiveHeading,
+                iconSize: 0.72,
+              ),
+            );
+          } else {
+            _movingArrowAnnotation!
+              ..geometry = point
+              ..iconRotate = effectiveHeading
+              ..image = arrowBytes;
+            await _movingArrowManager!.update(_movingArrowAnnotation!);
+          }
+        } else {
+          final coneBytes = await _getOrRenderMarkerPng('heading_cone');
+          if (_movingArrowAnnotation == null) {
+            _movingArrowAnnotation = await _movingArrowManager!.create(
+              PointAnnotationOptions(
+                geometry: point,
+                image: coneBytes,
+                iconRotate: effectiveHeading,
+                iconSize: 0.78,
+              ),
+            );
+          } else {
+            _movingArrowAnnotation!
+              ..geometry = point
+              ..iconRotate = effectiveHeading
+              ..image = coneBytes;
+            await _movingArrowManager!.update(_movingArrowAnnotation!);
+          }
+
+          final badgeBytes =
+              await _getOrRenderMarkerPng('badge_${travelMode.key}');
+          if (_movingBadgeAnnotation == null) {
+            _movingBadgeAnnotation = await _movingBadgeManager!.create(
+              PointAnnotationOptions(
+                geometry: point,
+                image: badgeBytes,
+                iconRotate: 0.0,
+                iconSize: 0.65,
+              ),
+            );
+          } else {
+            _movingBadgeAnnotation!
+              ..geometry = point
+              ..image = badgeBytes;
+            await _movingBadgeManager!.update(_movingBadgeAnnotation!);
+          }
+        }
       } else {
-        _puckAnnotation!
-          ..geometry = point
-          ..circleColor = dotColor;
-        await _puckManager!.update(_puckAnnotation!);
+        if (_movingArrowAnnotation != null && _movingArrowManager != null) {
+          await _movingArrowManager!.delete(_movingArrowAnnotation!);
+          _movingArrowAnnotation = null;
+        }
+        if (_movingBadgeAnnotation != null && _movingBadgeManager != null) {
+          await _movingBadgeManager!.delete(_movingBadgeAnnotation!);
+          _movingBadgeAnnotation = null;
+        }
+
+        if (_puckAnnotation == null) {
+          _puckAnnotation = await _puckManager!.create(
+            CircleAnnotationOptions(
+              geometry: point,
+              circleRadius: 8.5,
+              circleColor: dotColor,
+              circleStrokeColor: Colors.white.toARGB32(),
+              circleStrokeWidth: 3.0,
+            ),
+          );
+        } else {
+          _puckAnnotation!
+            ..geometry = point
+            ..circleColor = dotColor;
+          await _puckManager!.update(_puckAnnotation!);
+        }
       }
     } catch (e) {
       debugPrint('Failed updating GPS puck: $e');
     } finally {
       _isUpdatingPuck = false;
+      if (_pendingPuckSync && mounted) {
+        _pendingPuckSync = false;
+        final latest = ref.read(telemetryControllerProvider);
+        unawaited(
+          _syncMapToState(
+            latest,
+            isSosActive: isSosActive,
+          ),
+        );
+      }
     }
+  }
+
+  static double _computeBearingDegrees(LatLngPoint from, LatLngPoint to) {
+    final lat1 = from.latitude * (math.pi / 180.0);
+    final lat2 = to.latitude * (math.pi / 180.0);
+    final dLon = (to.longitude - from.longitude) * (math.pi / 180.0);
+    final y = math.sin(dLon) * math.cos(lat2);
+    final x = math.cos(lat1) * math.sin(lat2) -
+        math.sin(lat1) * math.cos(lat2) * math.cos(dLon);
+    final deg = math.atan2(y, x) * (180.0 / math.pi);
+    return (deg + 360.0) % 360.0;
+  }
+
+  Future<Uint8List> _getOrRenderMarkerPng(String key) async {
+    final cached = _markerPngCache[key];
+    if (cached != null) return cached;
+
+    final Uint8List bytes;
+    if (key == 'nav_arrow') {
+      bytes = await _renderNavigationArrowPng();
+    } else if (key == 'heading_cone') {
+      bytes = await _renderHeadingConePng();
+    } else {
+      final mode = TravelMode.fromKey(key.replaceFirst('badge_', ''));
+      bytes = await _renderModeBadgePng(_travelModeIcon(mode));
+    }
+    _markerPngCache[key] = bytes;
+    return bytes;
+  }
+
+  Future<Uint8List> _renderNavigationArrowPng() async {
+    const double size = 84.0;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+
+    final path = Path()
+      ..moveTo(size * 0.50, size * 0.10)
+      ..lineTo(size * 0.84, size * 0.82)
+      ..lineTo(size * 0.50, size * 0.66)
+      ..lineTo(size * 0.16, size * 0.82)
+      ..close();
+
+    final borderPaint = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 8.0
+      ..strokeJoin = StrokeJoin.round;
+    final fillPaint = Paint()
+      ..color = _googleBlueDot
+      ..style = PaintingStyle.fill;
+
+    canvas.drawPath(path, borderPaint);
+    canvas.drawPath(path, fillPaint);
+
+    final image = await recorder.endRecording().toImage(
+      size.toInt(),
+      size.toInt(),
+    );
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    return data!.buffer.asUint8List();
+  }
+
+  Future<Uint8List> _renderHeadingConePng() async {
+    const double size = 96.0;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final center = Offset(size / 2, size / 2);
+
+    final conePath = Path()
+      ..moveTo(center.dx, center.dy - size * 0.44)
+      ..lineTo(center.dx + size * 0.22, center.dy - size * 0.08)
+      ..lineTo(center.dx - size * 0.22, center.dy - size * 0.08)
+      ..close();
+
+    final conePaint = Paint()
+      ..color = _googleBlueCore.withValues(alpha: 0.72)
+      ..style = PaintingStyle.fill;
+    final strokePaint = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.0
+      ..strokeJoin = StrokeJoin.round;
+
+    canvas.drawPath(conePath, strokePaint);
+    canvas.drawPath(conePath, conePaint);
+
+    final image = await recorder.endRecording().toImage(
+      size.toInt(),
+      size.toInt(),
+    );
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    return data!.buffer.asUint8List();
+  }
+
+  Future<Uint8List> _renderModeBadgePng(IconData icon) async {
+    const double size = 80.0;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final center = Offset(size / 2, size / 2);
+
+    canvas.drawCircle(
+      center,
+      size * 0.42,
+      Paint()..color = _googleBlueDot,
+    );
+    canvas.drawCircle(
+      center,
+      size * 0.42,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 5.0,
+    );
+
+    final painter = TextPainter(textDirection: TextDirection.ltr)
+      ..text = TextSpan(
+        text: String.fromCharCode(icon.codePoint),
+        style: TextStyle(
+          fontSize: 38.0,
+          fontFamily: icon.fontFamily,
+          package: icon.fontPackage,
+          color: Colors.white,
+        ),
+      )
+      ..layout();
+    painter.paint(
+      canvas,
+      Offset(center.dx - painter.width / 2, center.dy - painter.height / 2),
+    );
+
+    final image = await recorder.endRecording().toImage(
+      size.toInt(),
+      size.toInt(),
+    );
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    return data!.buffer.asUint8List();
   }
 
   Future<bool> _updateRouteAndDestinationOverlay(
     TelemetryState telemetryState, {
+    RouteSnapTrimResult? snapTrim,
     bool fitCameraIfChanged = false,
   }) async {
     final map = _mapboxMap;
@@ -325,9 +686,18 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
       await _ensureAnnotationManagers(map);
 
       final route = telemetryState.activeRoute;
+      List<LatLngPoint> visualRoutePoints = const <LatLngPoint>[];
       if (route != null && route.coordinates.length >= 2) {
+        if (snapTrim != null && snapTrim.isOnRouteForTrim) {
+          visualRoutePoints = snapTrim.remainingPolyline;
+        } else {
+          visualRoutePoints = route.coordinates;
+        }
+      }
+
+      if (route != null && visualRoutePoints.length >= 2) {
         final line = LineString(
-          coordinates: route.coordinates
+          coordinates: visualRoutePoints
               .map((pt) => Position(pt.longitude, pt.latitude))
               .toList(),
         );
@@ -494,7 +864,9 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
           prev?.selectedDestination?.longitude !=
               next.selectedDestination?.longitude;
 
-      if (fixChanged || reengagedFollow || routeChanged) {
+      final travelModeChanged = prev?.travelMode != next.travelMode;
+
+      if (fixChanged || reengagedFollow || routeChanged || travelModeChanged) {
         unawaited(
           _syncMapToState(
             next,
@@ -682,6 +1054,7 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                   const SizedBox(height: AppTheme.spacingMedium),
                   _buildTrackingControlsCard(
                     telemetryState: telemetryState,
+                    offlineMapState: offlineMapState,
                     accurateFix: accurateFix,
                     isUrdu: isUrdu,
                   ),
@@ -1003,11 +1376,32 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
 
   Widget _buildTrackingControlsCard({
     required TelemetryState telemetryState,
+    required OfflineMapState offlineMapState,
     required LocationFix? accurateFix,
     required bool isUrdu,
   }) {
     final notifier = ref.read(telemetryControllerProvider.notifier);
     final status = telemetryState.trackingStatus;
+    final originPoint = telemetryState.displayFix != null
+        ? LatLngPoint(
+            latitude: telemetryState.displayFix!.latitude,
+            longitude: telemetryState.displayFix!.longitude,
+          )
+        : null;
+    final destPoint = telemetryState.selectedDestination != null
+        ? LatLngPoint(
+            latitude: telemetryState.selectedDestination!.latitude,
+            longitude: telemetryState.selectedDestination!.longitude,
+          )
+        : null;
+    final offlineCoverage = checkOfflineCoverage(
+      originPoint,
+      destPoint,
+      offlineMapState.packages,
+    );
+    final showOfflineCoverageWarning = !offlineMapState.isLoading &&
+        !offlineMapState.isDownloading &&
+        !offlineCoverage.isCovered;
 
     final Color bannerColor;
     final IconData bannerIcon;
@@ -1155,6 +1549,36 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
             const SizedBox(height: 10),
             Align(alignment: Alignment.centerLeft, child: readinessAction),
           ],
+          if (telemetryState.isGpsSignalLost && telemetryState.isTrackingActive) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppTheme.warningColor.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.gps_off_rounded,
+                    size: 16,
+                    color: AppTheme.warningColor,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      AppStrings.get(isUrdu, 'gps_signal_lost_banner'),
+                      style: AppTheme.captionStyle.copyWith(
+                        color: AppTheme.textPrimary,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (telemetryState.isOffRoute && telemetryState.isTrackingActive) ...[
             const SizedBox(height: 10),
             Container(
@@ -1177,6 +1601,70 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                       style: AppTheme.captionStyle.copyWith(
                         color: AppTheme.textPrimary,
                         fontWeight: FontWeight.w600,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (showOfflineCoverageWarning) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppTheme.warningColor.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+                border: Border.all(
+                  color: AppTheme.warningColor.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.warning_amber_rounded,
+                    size: 16,
+                    color: AppTheme.warningColor,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      AppStrings.get(
+                        isUrdu,
+                        offlineCoverage.status ==
+                                OfflineCoverageAssessment.packageMissing
+                            ? 'offline_nav_not_ready_area'
+                            : 'offline_route_outside_coverage',
+                      ),
+                      style: AppTheme.captionStyle.copyWith(
+                        color: AppTheme.textPrimary,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppTheme.pakistanGreen,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      minimumSize: ui.Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const OfflineMapsScreen(),
+                        ),
+                      );
+                    },
+                    child: Text(
+                      AppStrings.get(isUrdu, 'offline_maps'),
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
                         fontSize: 12,
                       ),
                     ),
@@ -1307,8 +1795,85 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
               icon: const Icon(Icons.play_arrow_rounded, size: 20),
               label: Text(AppStrings.get(isUrdu, 'start_trip')),
             ),
+          const SizedBox(height: 12),
+          _buildTravelModeSelectorRow(telemetryState, isUrdu),
         ],
       ),
+    );
+  }
+
+  IconData _travelModeIcon(TravelMode mode) {
+    return switch (mode) {
+      TravelMode.autoArrow => Icons.navigation_rounded,
+      TravelMode.train => Icons.train_rounded,
+      TravelMode.bus => Icons.directions_bus_rounded,
+      TravelMode.bike => Icons.two_wheeler_rounded,
+      TravelMode.car => Icons.directions_car_rounded,
+    };
+  }
+
+  String _travelModeLabel(TravelMode mode, bool isUrdu) {
+    return switch (mode) {
+      TravelMode.autoArrow => AppStrings.get(isUrdu, 'mode_auto_arrow'),
+      TravelMode.train => AppStrings.get(isUrdu, 'mode_train'),
+      TravelMode.bus => AppStrings.get(isUrdu, 'mode_bus'),
+      TravelMode.bike => AppStrings.get(isUrdu, 'mode_bike'),
+      TravelMode.car => AppStrings.get(isUrdu, 'mode_car'),
+    };
+  }
+
+  Widget _buildTravelModeSelectorRow(TelemetryState telemetryState, bool isUrdu) {
+    final notifier = ref.read(telemetryControllerProvider.notifier);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          AppStrings.get(isUrdu, 'travel_mode'),
+          style: AppTheme.captionStyle.copyWith(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(height: 6),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: TravelMode.values.map((mode) {
+              final selected = telemetryState.travelMode == mode;
+              return Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 6),
+                  avatar: Icon(
+                    _travelModeIcon(mode),
+                    size: 15,
+                    color: selected ? Colors.white : AppTheme.pakistanGreen,
+                  ),
+                  label: Text(
+                    _travelModeLabel(mode, isUrdu),
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: selected ? Colors.white : AppTheme.textPrimary,
+                    ),
+                  ),
+                  selected: selected,
+                  selectedColor: AppTheme.pakistanGreen,
+                  backgroundColor: AppTheme.backgroundColor,
+                  side: BorderSide(
+                    color: selected
+                        ? AppTheme.pakistanGreen
+                        : AppTheme.pakistanGreen.withValues(alpha: 0.25),
+                  ),
+                  onSelected: (_) => unawaited(notifier.setTravelMode(mode)),
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+      ],
     );
   }
 
@@ -1403,6 +1968,25 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
               ),
             ),
           ),
+          if (suggestions.isEmpty) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                const Icon(
+                  Icons.touch_app_outlined,
+                  size: 13,
+                  color: AppTheme.textSecondary,
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    AppStrings.get(isUrdu, 'search_or_long_press_hint'),
+                    style: AppTheme.captionStyle.copyWith(fontSize: 11),
+                  ),
+                ),
+              ],
+            ),
+          ],
           if (suggestions.isNotEmpty) ...[
             const SizedBox(height: 8),
             ConstrainedBox(
@@ -2081,9 +2665,14 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
             Builder(
               builder: (_) {
                 final ephemeral = ephemeralLabels[event.eventId];
-                final resolvedText = event.placeLabel ??
+                final areaText = event.placeLabel ??
                     ephemeral?.displayLabel ??
                     AppStrings.get(isUrdu, 'place_name_unavailable');
+                final resolvedText = _formatTimelineEventText(
+                  event: event,
+                  areaLabel: areaText,
+                  isUrdu: isUrdu,
+                );
                 final coordsHint =
                     (event.latitude != null && event.longitude != null)
                         ? '${event.latitude!.abs().toStringAsFixed(4)}° ${event.latitude! >= 0 ? 'N' : 'S'}, ${event.longitude!.abs().toStringAsFixed(4)}° ${event.longitude! >= 0 ? 'E' : 'W'} • '
@@ -2150,6 +2739,35 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
     );
   }
 
+  String _formatTimelineEventText({
+    required TripEventRecord event,
+    required String areaLabel,
+    required bool isUrdu,
+  }) {
+    if (event.eventType == TripEventType.movementStopped) {
+      return '${AppStrings.get(isUrdu, 'stopped_moving_near')} $areaLabel';
+    }
+    if (event.eventType == TripEventType.movementResumed) {
+      int? stopSec;
+      final rawPayload = event.payloadJson;
+      if (rawPayload != null && rawPayload.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawPayload);
+          if (decoded is Map<String, dynamic>) {
+            stopSec = (decoded['stop_duration_sec'] as num?)?.toInt();
+          }
+        } catch (_) {}
+      }
+      final base = '${AppStrings.get(isUrdu, 'started_moving_near')} $areaLabel';
+      if (stopSec == null || stopSec <= 0) return base;
+      final mins = stopSec ~/ 60;
+      final secs = stopSec % 60;
+      final durText = mins > 0 ? '${mins}m ${secs}s' : '${secs}s';
+      return '$base (${AppStrings.get(isUrdu, 'stopped_for_prefix')} $durText)';
+    }
+    return areaLabel;
+  }
+
   String _formatPendingStatusText(TelemetryState telemetryState, bool isUrdu) {
     final pending = telemetryState.pendingOutboxCount;
     final trips = telemetryState.tripHistory;
@@ -2172,7 +2790,8 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
     return switch (source) {
       PlaceLabelSource.temporaryDisplay =>
         AppStrings.get(isUrdu, 'temporary_label_badge'),
-      PlaceLabelSource.permanentMapbox =>
+      PlaceLabelSource.permanentMapbox ||
+      PlaceLabelSource.osmNominatim =>
         AppStrings.get(isUrdu, 'saved_label_badge'),
       PlaceLabelSource.approvedDataset ||
       PlaceLabelSource.offlineSearch =>

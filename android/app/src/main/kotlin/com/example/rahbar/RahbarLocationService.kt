@@ -20,12 +20,14 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationCompat
 import androidx.core.location.LocationManagerCompat
+import androidx.core.os.CancellationSignal
 import android.util.Log
 
 /**
@@ -44,9 +46,12 @@ class RahbarLocationService : Service() {
         private const val LEGACY_CHANNEL_ID = "RahbarLocationChannel"
         private const val CHANNEL_ID = "RahbarLocationChannel_v2"
         private const val NOTIFICATION_ID = 1002
-        private const val MIN_TIME_MS = 2500L
-        private const val MIN_DISTANCE_METERS = 3.0f
-        const val LAST_KNOWN_MAX_AGE_MS = 60_000L
+        private const val MIN_TIME_MS = 2000L
+        private const val MIN_DISTANCE_METERS = 1.0f
+        private const val STALL_THRESHOLD_MS = 8_000L
+        private const val RECOVERY_INTERVAL_MS = 4_000L
+        const val LAST_KNOWN_MAX_AGE_MS = 30_000L
+        const val LAST_KNOWN_MAX_ACCURACY_METERS = 35.0f
 
         @Volatile
         var isRunning: Boolean = false
@@ -78,10 +83,29 @@ class RahbarLocationService : Service() {
     private lateinit var locationManager: LocationManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private var updatesRegistered = false
+    private var lastFixElapsedMs = 0L
+    private var lastRecoveryRequestElapsedMs = 0L
+    private var activeRecoverySignal: CancellationSignal? = null
+
+    private val stallRecoveryRunnable = object : Runnable {
+        override fun run() {
+            if (!isRunning || isPaused) return
+            val now = SystemClock.elapsedRealtime()
+            val stalledForMs = now - lastFixElapsedMs
+            if (stalledForMs > STALL_THRESHOLD_MS &&
+                now - lastRecoveryRequestElapsedMs >= RECOVERY_INTERVAL_MS
+            ) {
+                lastRecoveryRequestElapsedMs = now
+                triggerActiveLocationRecovery()
+            }
+            mainHandler.postDelayed(this, 2000L)
+        }
+    }
 
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             if (!isRunning || isPaused) return
+            lastFixElapsedMs = SystemClock.elapsedRealtime()
             dispatchEvent(serializeLocation(location))
         }
 
@@ -295,7 +319,10 @@ class RahbarLocationService : Service() {
             }
             if (candidate != null) {
                 val ageMs = now - candidate.time
-                if (ageMs in -5_000L..LAST_KNOWN_MAX_AGE_MS) {
+                val isRecent = ageMs in -5_000L..LAST_KNOWN_MAX_AGE_MS
+                val isAccurate = !candidate.hasAccuracy() ||
+                    candidate.accuracy <= LAST_KNOWN_MAX_ACCURACY_METERS
+                if (isRecent && isAccurate) {
                     if (bestRecent == null || candidate.time > bestRecent.time) {
                         bestRecent = candidate
                     }
@@ -304,6 +331,7 @@ class RahbarLocationService : Service() {
         }
 
         if (bestRecent != null && isRunning && !isPaused) {
+            lastFixElapsedMs = SystemClock.elapsedRealtime()
             dispatchEvent(serializeLocation(bestRecent))
         }
     }
@@ -360,6 +388,48 @@ class RahbarLocationService : Service() {
         updatesRegistered = registeredAny
         if (!registeredAny) {
             emitStatusEvent(error = "no_location_provider")
+        } else {
+            startStallRecoveryWatchdog()
+        }
+    }
+
+    private fun startStallRecoveryWatchdog() {
+        stopStallRecoveryWatchdog()
+        lastFixElapsedMs = SystemClock.elapsedRealtime()
+        lastRecoveryRequestElapsedMs = 0L
+        mainHandler.postDelayed(stallRecoveryRunnable, RECOVERY_INTERVAL_MS)
+    }
+
+    private fun stopStallRecoveryWatchdog() {
+        mainHandler.removeCallbacks(stallRecoveryRunnable)
+        activeRecoverySignal?.cancel()
+        activeRecoverySignal = null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun triggerActiveLocationRecovery() {
+        if (!hasAnyLocationPermission() || !isRunning || isPaused) return
+        val provider = getCandidateProvidersForLastKnown().firstOrNull {
+            isProviderEnabledSafe(it)
+        } ?: return
+
+        activeRecoverySignal?.cancel()
+        val signal = CancellationSignal()
+        activeRecoverySignal = signal
+        try {
+            LocationManagerCompat.getCurrentLocation(
+                locationManager,
+                provider,
+                signal,
+                ContextCompat.getMainExecutor(this),
+            ) { location ->
+                if (location != null && isRunning && !isPaused) {
+                    lastFixElapsedMs = SystemClock.elapsedRealtime()
+                    dispatchEvent(serializeLocation(location))
+                }
+            }
+        } catch (_: Exception) {
+            // Best-effort single-shot lock attempt while emerging from tunnel.
         }
     }
 
@@ -367,10 +437,11 @@ class RahbarLocationService : Service() {
     private fun requestHighAccuracyFusedUpdates(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
         return try {
-            val request = LocationRequest.Builder(3000L)
+            val request = LocationRequest.Builder(MIN_TIME_MS)
                 .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
-                .setMinUpdateIntervalMillis(1500L)
-                .setMinUpdateDistanceMeters(2.0f)
+                .setMinUpdateIntervalMillis(1000L)
+                .setMaxUpdateDelayMillis(0L)
+                .setMinUpdateDistanceMeters(MIN_DISTANCE_METERS)
                 .build()
             locationManager.requestLocationUpdates(
                 LocationManager.FUSED_PROVIDER,
@@ -405,6 +476,7 @@ class RahbarLocationService : Service() {
     }
 
     private fun stopLocationUpdates() {
+        stopStallRecoveryWatchdog()
         if (!updatesRegistered) return
         try {
             locationManager.removeUpdates(locationListener)

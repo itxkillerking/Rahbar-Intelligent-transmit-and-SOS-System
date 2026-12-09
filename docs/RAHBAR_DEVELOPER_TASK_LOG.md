@@ -134,3 +134,15 @@
   - Non-invasive `emergencyControllerProvider` listener in `TelemetryController` logging `sos_activated` on active trips and triggering immediate `syncPendingRecords()` without modifying core SOS or native services.
   - Bilingual EN/UR tracking strings in `locale_controller.dart`.
 - **Verification:** `flutter test --no-pub` passed across `route_deviation_detector_test.dart`, `sqlite_tracking_repository_test.dart`, `telemetry_controller_test.dart`, `mapbox_destination_search_service_test.dart`, and `mapbox_directions_service_test.dart`.
+
+---
+
+## Entry #11 — Phase 1 Tracking Field Fixes & Backend Sync Compatibility (`feat/tracking-field-fixes`)
+- **Branch:** `feat/tracking-field-fixes` | **Status:** Phase 1 User Tracking Complete (Next: Phase 2 Guardian Viewer + SOS-only SMS fallback)
+- **Implemented:**
+  - **Pass A (Visual Snapping & Modes):** Polyline trimming (`remainingPolyline`), visual snap-to-route (`<= 30 m`) leaving stored coordinates raw, cached marker PNG icons, instant `train` / `bus` / `bike` / `car` switching (`< 100 ms`), and recent `<= 30 s` / `<= 35 m` last-known GPS emit in `RahbarLocationService.kt`.
+  - **Pass B (Underground Recovery & Geocoding):** High-accuracy non-batched location updates + 8 s stall-recovery watchdog, 10 s `gps_lost` / `gps_restored` banner + events, OSM Nominatim online reverse geocoding (`osm_nominatim`), 45 curated Lahore hubs + strict 2.5 km `"Near ..."` GeoNames cap (`OfflinePakistanGazetteer`), and post-reconnect label upgrades.
+  - **Phase 1 Polish & Dwell Events:** `StartupHydrator` splash-hold eliminating cold-start OTP flash + deferred startup work, pure `MovementDwellDetector` (`movement_stopped` / `movement_resumed` + `stop_duration_sec`), long-press map pin destination selection (`selectDestinationByCoordinates`), and non-blocking `checkOfflineCoverage` warning banner.
+  - **Local & Backend Sync Schema:** SQLite `v2 -> v3 -> v4` migrations (`rahbar_tracking_database.dart`) and FastAPI/Alembic sync expansion (`b2c3d4e5f6a7_expand_trip_event_types_and_osm_nominatim.py`, `trip.py`, `trip_sync_service.py`).
+- **Verification:** `flutter analyze --no-pub` (0 issues) and targeted backend tests in `rahbar-backend/tests/test_api_trips.py`.
+

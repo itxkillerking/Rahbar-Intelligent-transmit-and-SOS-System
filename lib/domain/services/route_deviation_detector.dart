@@ -3,6 +3,28 @@ import 'dart:math';
 import '../models/location_fix.dart';
 import '../models/routing_models.dart';
 
+class RouteSnapTrimResult {
+  final LatLngPoint snappedPoint;
+  final double distanceToRouteMeters;
+  final List<LatLngPoint> remainingPolyline;
+  final int closestSegmentIndex;
+
+  const RouteSnapTrimResult({
+    required this.snappedPoint,
+    required this.distanceToRouteMeters,
+    required this.remainingPolyline,
+    required this.closestSegmentIndex,
+  });
+
+  bool get isOnRouteForTrim =>
+      distanceToRouteMeters <=
+      RouteDeviationDetector.routeTrimOnRouteThresholdMeters;
+
+  bool get shouldSnapMarker =>
+      distanceToRouteMeters <=
+      RouteDeviationDetector.visualSnapThresholdMeters;
+}
+
 class RouteDeviationEvaluation {
   final bool evaluated;
   final double? distanceFromRouteMeters;
@@ -34,6 +56,8 @@ class RouteDeviationEvaluation {
 
 class RouteDeviationDetector {
   static const double offRouteThresholdMeters = 75.0;
+  static const double routeTrimOnRouteThresholdMeters = 35.0;
+  static const double visualSnapThresholdMeters = 30.0;
   static const int consecutiveFixesRequired = 3;
   static const Duration recalculationCooldown = Duration(seconds: 45);
   static const double arrivalRadiusMeters = 50.0;
@@ -111,6 +135,77 @@ class RouteDeviationDetector {
     );
   }
 
+  /// Projects `(latitude, longitude)` onto [polyline], returning the snapped
+  /// point, distance to the route in meters, and the visually trimmed remaining
+  /// polyline starting from the snapped point to the final route vertex.
+  static RouteSnapTrimResult projectAndTrimRoute({
+    required double latitude,
+    required double longitude,
+    required List<LatLngPoint> polyline,
+  }) {
+    if (polyline.isEmpty) {
+      return RouteSnapTrimResult(
+        snappedPoint: LatLngPoint(latitude: latitude, longitude: longitude),
+        distanceToRouteMeters: double.infinity,
+        remainingPolyline: const <LatLngPoint>[],
+        closestSegmentIndex: -1,
+      );
+    }
+    if (polyline.length == 1) {
+      final d = haversineMeters(
+        latitude,
+        longitude,
+        polyline.first.latitude,
+        polyline.first.longitude,
+      );
+      return RouteSnapTrimResult(
+        snappedPoint: polyline.first,
+        distanceToRouteMeters: d,
+        remainingPolyline: List<LatLngPoint>.unmodifiable(polyline),
+        closestSegmentIndex: 0,
+      );
+    }
+
+    int bestSegmentIndex = 0;
+    LatLngPoint bestPoint = polyline.first;
+    double bestDistance = double.infinity;
+
+    for (int i = 0; i < polyline.length - 1; i++) {
+      final projected = _closestPointOnSegment(
+        latitude: latitude,
+        longitude: longitude,
+        start: polyline[i],
+        end: polyline[i + 1],
+      );
+      if (projected.distanceMeters < bestDistance) {
+        bestDistance = projected.distanceMeters;
+        bestPoint = projected.point;
+        bestSegmentIndex = i;
+      }
+    }
+
+    final remaining = <LatLngPoint>[bestPoint];
+    for (int i = bestSegmentIndex + 1; i < polyline.length; i++) {
+      final vertex = polyline[i];
+      if (haversineMeters(
+            remaining.last.latitude,
+            remaining.last.longitude,
+            vertex.latitude,
+            vertex.longitude,
+          ) >=
+          0.1) {
+        remaining.add(vertex);
+      }
+    }
+
+    return RouteSnapTrimResult(
+      snappedPoint: bestPoint,
+      distanceToRouteMeters: bestDistance,
+      remainingPolyline: List<LatLngPoint>.unmodifiable(remaining),
+      closestSegmentIndex: bestSegmentIndex,
+    );
+  }
+
   /// Computes minimum distance in meters from `(latitude, longitude)` to the
   /// polyline using tangent-plane projection per segment and Haversine metric.
   static double distanceToPolylineMeters({
@@ -119,31 +214,28 @@ class RouteDeviationDetector {
     required List<LatLngPoint> polyline,
   }) {
     if (polyline.isEmpty) return double.infinity;
-    if (polyline.length == 1) {
-      return haversineMeters(
-        latitude,
-        longitude,
-        polyline.first.latitude,
-        polyline.first.longitude,
-      );
-    }
-
-    double minDistance = double.infinity;
-    for (int i = 0; i < polyline.length - 1; i++) {
-      final d = distanceToSegmentMeters(
-        latitude: latitude,
-        longitude: longitude,
-        start: polyline[i],
-        end: polyline[i + 1],
-      );
-      if (d < minDistance) {
-        minDistance = d;
-      }
-    }
-    return minDistance;
+    return projectAndTrimRoute(
+      latitude: latitude,
+      longitude: longitude,
+      polyline: polyline,
+    ).distanceToRouteMeters;
   }
 
   static double distanceToSegmentMeters({
+    required double latitude,
+    required double longitude,
+    required LatLngPoint start,
+    required LatLngPoint end,
+  }) {
+    return _closestPointOnSegment(
+      latitude: latitude,
+      longitude: longitude,
+      start: start,
+      end: end,
+    ).distanceMeters;
+  }
+
+  static ({LatLngPoint point, double distanceMeters}) _closestPointOnSegment({
     required double latitude,
     required double longitude,
     required LatLngPoint start,
@@ -163,18 +255,25 @@ class RouteDeviationDetector {
     final aby = by - ay;
     final lenSq = abx * abx + aby * aby;
     if (lenSq <= 1e-9) {
-      return haversineMeters(
-        latitude,
-        longitude,
-        start.latitude,
-        start.longitude,
+      return (
+        point: start,
+        distanceMeters: haversineMeters(
+          latitude,
+          longitude,
+          start.latitude,
+          start.longitude,
+        ),
       );
     }
 
     final t = (-(ax * abx + ay * aby) / lenSq).clamp(0.0, 1.0);
     final projLng = start.longitude + t * (end.longitude - start.longitude);
     final projLat = start.latitude + t * (end.latitude - start.latitude);
-    return haversineMeters(latitude, longitude, projLat, projLng);
+    final projPoint = LatLngPoint(latitude: projLat, longitude: projLng);
+    return (
+      point: projPoint,
+      distanceMeters: haversineMeters(latitude, longitude, projLat, projLng),
+    );
   }
 
   static double haversineMeters(

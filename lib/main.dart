@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mapbox_maps_flutter/mapbox_maps_flutter.dart';
@@ -7,6 +9,8 @@ import 'core/theme/app_theme.dart';
 import 'package:rahbar/services/hardware/hardware_emergency_trigger_service.dart';
 import 'package:rahbar/services/widgets/widget_communication_service.dart';
 import 'package:rahbar/application/locale_controller.dart';
+import 'package:rahbar/application/offline_map_controller.dart';
+import 'package:rahbar/application/providers.dart';
 import 'package:rahbar/application/startup_hydration.dart';
 
 const String _mapboxAccessToken = String.fromEnvironment('ACCESS_TOKEN');
@@ -18,7 +22,7 @@ Future<void> main() async {
   if (_mapboxAccessToken.isNotEmpty) {
     MapboxOptions.setAccessToken(_mapboxAccessToken);
   }
-  final startup = await StartupHydrator.preload();
+  final startup = await StartupHydrator.preload(deferNonCriticalWork: true);
   final container = ProviderContainer(
     overrides: startup.buildProviderOverrides(),
   );
@@ -32,6 +36,12 @@ Future<void> main() async {
       child: const RahbarApp(),
     ),
   );
+
+  // Defer heavy gazetteer parsing and offline TileStore scanning off Frame 1.
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(container.read(offlinePakistanGazetteerProvider).ensureLoaded());
+    unawaited(container.read(offlineMapControllerProvider.notifier).ensureInitialized());
+  });
 }
 
 class RahbarApp extends ConsumerWidget {

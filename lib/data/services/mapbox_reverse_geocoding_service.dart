@@ -21,6 +21,8 @@ const bool _defaultPermanentGeocoding = bool.fromEnvironment(
 class MapboxReverseGeocodingService implements ReverseGeocodingService {
   static const int _maxCacheEntries = 200;
   static const Duration _requestTimeout = Duration(seconds: 6);
+  static const Duration _nominatimTimeout = Duration(seconds: 4);
+  static const String _userAgent = 'RAHBAR-Safety-App/1.0 (Android)';
 
   final http.Client _httpClient;
   final ConnectivityService _connectivityService;
@@ -131,32 +133,176 @@ class MapboxReverseGeocodingService implements ReverseGeocodingService {
     final bool hasToken = _accessToken.trim().isNotEmpty;
     bool isConnected = false;
 
-    if (hasToken) {
-      try {
-        final results = await _connectivityService.checkConnectivity();
-        isConnected =
-            results.isNotEmpty && !results.contains(ConnectivityResult.none);
-      } catch (_) {
-        isConnected = false;
-      }
+    try {
+      final results = await _connectivityService.checkConnectivity();
+      isConnected =
+          results.isNotEmpty && !results.contains(ConnectivityResult.none);
+    } catch (_) {
+      isConnected = false;
     }
 
-    if (hasToken && isConnected) {
-      final onlineResult = await _queryMapboxV6(
+    if (isConnected) {
+      // 1. Online primary: OpenStreetMap Nominatim (persistable real area/station/chowk names).
+      final nominatimResult = await _queryOsmNominatim(
         latitude: latitude,
         longitude: longitude,
         preferUrdu: preferUrdu,
       );
-      if (onlineResult.isResolved) {
-        _putOnlineCache(key, onlineResult);
-        return onlineResult;
+      if (nominatimResult.isResolved) {
+        _putOnlineCache(key, nominatimResult);
+        return nominatimResult;
+      }
+
+      // 2. Fallback: Mapbox v6 (RAM-only temporaryDisplay when permanent=false).
+      if (hasToken) {
+        final mapboxResult = await _queryMapboxV6(
+          latitude: latitude,
+          longitude: longitude,
+          preferUrdu: preferUrdu,
+        );
+        if (mapboxResult.isResolved) {
+          _putOnlineCache(key, mapboxResult);
+          return mapboxResult;
+        }
       }
     }
 
-    // Automatic offline or Mapbox-fallback lookup using real GeoNames Pakistan data.
+    // 3. Offline or dual-failure fallback: curated Lahore hubs + 2.5km GeoNames.
     return _offlineGazetteer.lookupNearest(
       latitude: latitude,
       longitude: longitude,
+    );
+  }
+
+  Future<ResolvedPlaceLabel> _queryOsmNominatim({
+    required double latitude,
+    required double longitude,
+    required bool preferUrdu,
+  }) async {
+    final uri = Uri.https(
+      'nominatim.openstreetmap.org',
+      '/reverse',
+      <String, String>{
+        'lat': latitude.toStringAsFixed(6),
+        'lon': longitude.toStringAsFixed(6),
+        'format': 'jsonv2',
+        'addressdetails': '1',
+        'zoom': '16',
+      },
+    );
+
+    try {
+      final response = await _httpClient
+          .get(
+            uri,
+            headers: <String, String>{
+              'User-Agent': _userAgent,
+              'Accept-Language': preferUrdu ? 'ur,en' : 'en',
+            },
+          )
+          .timeout(_nominatimTimeout);
+
+      if (response.statusCode != 200) {
+        AppLogger.warning(
+          'Nominatim reverse geocoding returned HTTP ${response.statusCode}.',
+        );
+        return ResolvedPlaceLabel.unresolved(resolvedAtUtc: _clock().toUtc());
+      }
+
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map<String, dynamic>) {
+        return ResolvedPlaceLabel.unresolved(resolvedAtUtc: _clock().toUtc());
+      }
+      if (!decoded.containsKey('address') &&
+          !decoded.containsKey('display_name')) {
+        return ResolvedPlaceLabel.unresolved(resolvedAtUtc: _clock().toUtc());
+      }
+
+      return _parseNominatimResponse(decoded);
+    } catch (_) {
+      AppLogger.info(
+        'Nominatim reverse geocoding unreachable or timed out; checking fallback.',
+      );
+      return ResolvedPlaceLabel.unresolved(resolvedAtUtc: _clock().toUtc());
+    }
+  }
+
+  ResolvedPlaceLabel _parseNominatimResponse(Map<String, dynamic> data) {
+    final rawAddr = data['address'];
+    final addr = rawAddr is Map
+        ? Map<String, dynamic>.from(rawAddr)
+        : const <String, dynamic>{};
+
+    String? pickFirst(List<String> keys) {
+      for (final k in keys) {
+        final v = addr[k]?.toString().trim();
+        if (v != null && v.isNotEmpty) return v;
+      }
+      return null;
+    }
+
+    final rawName = data['name']?.toString().trim();
+    final poi = pickFirst(['amenity', 'railway', 'shop', 'tourism', 'building']);
+    final road = pickFirst(['road', 'pedestrian', 'footway']);
+    final neighbourhood = pickFirst([
+      'neighbourhood',
+      'suburb',
+      'quarter',
+      'residential',
+      'city_district',
+    ]);
+    final city = pickFirst(['city', 'town', 'village', 'county', 'state_district']);
+    final region = pickFirst(['state']);
+    final country = pickFirst(['country']);
+
+    final primary = poi ??
+        ((rawName != null && rawName.isNotEmpty) ? rawName : null) ??
+        road ??
+        neighbourhood ??
+        city;
+    if (primary == null || primary.isEmpty) {
+      return ResolvedPlaceLabel.unresolved(resolvedAtUtc: _clock().toUtc());
+    }
+
+    final areaOrCity = (neighbourhood != null &&
+            neighbourhood.toLowerCase() != primary.toLowerCase() &&
+            city != null &&
+            city.toLowerCase() != neighbourhood.toLowerCase() &&
+            poi == null &&
+            road != null &&
+            primary.toLowerCase() == road.toLowerCase())
+        ? '$neighbourhood, $city'
+        : ((city != null && city.toLowerCase() != primary.toLowerCase())
+            ? city
+            : (neighbourhood != null &&
+                    neighbourhood.toLowerCase() != primary.toLowerCase()
+                ? neighbourhood
+                : region));
+
+    final bool looksLikeStationOrAmenity =
+        poi != null ||
+        primary.toLowerCase().contains('station') ||
+        primary.toLowerCase().contains('university') ||
+        primary.toLowerCase().contains('hospital');
+
+    final String formatted;
+    if (areaOrCity != null && areaOrCity.isNotEmpty) {
+      formatted = looksLikeStationOrAmenity || !primary.toLowerCase().contains('chowk')
+          ? 'Near $primary, $areaOrCity'
+          : '$primary, $areaOrCity';
+    } else {
+      formatted = 'Near $primary';
+    }
+
+    return ResolvedPlaceLabel(
+      displayLabel: formatted,
+      neighborhood: neighbourhood ?? poi ?? primary,
+      city: city,
+      region: region,
+      country: country,
+      featureType: data['type']?.toString() ?? data['category']?.toString(),
+      source: PlaceLabelSource.osmNominatim,
+      resolvedAtUtc: _clock().toUtc(),
     );
   }
 

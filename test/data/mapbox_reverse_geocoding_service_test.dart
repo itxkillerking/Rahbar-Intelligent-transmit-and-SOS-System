@@ -135,17 +135,21 @@ void main() {
     expect(tempRes.displayLabel, 'Near Gulberg III, Lahore');
     expect(tempRes.source, PlaceLabelSource.temporaryDisplay);
     expect(tempRes.canPersistToDatabase, isFalse);
-    expect(requestedUris.single.queryParameters['permanent'], 'false');
-    expect(requestedUris.single.queryParameters['language'], 'ur,en');
+    final initialMapboxUris = requestedUris
+        .where((u) => u.host == 'api.mapbox.com')
+        .toList();
+    expect(initialMapboxUris.single.queryParameters['permanent'], 'false');
+    expect(initialMapboxUris.single.queryParameters['language'], 'ur,en');
 
     // Identical 11m cache grid & concurrent call dedup make 0 extra HTTP requests
+    final requestCountBeforeCacheHit = requestedUris.length;
     final cachedRes = await tempService.reverseGeocode(
       latitude: 31.51051,
       longitude: 74.34401,
       preferUrdu: true,
     );
     expect(cachedRes.displayLabel, 'Near Gulberg III, Lahore');
-    expect(requestedUris.length, 1);
+    expect(requestedUris.length, requestCountBeforeCacheHit);
 
     final permService = MapboxReverseGeocodingService(
       httpClient: mockClient,
@@ -160,7 +164,10 @@ void main() {
     );
     expect(permRes.source, PlaceLabelSource.permanentMapbox);
     expect(permRes.canPersistToDatabase, isTrue);
-    expect(requestedUris.last.queryParameters['permanent'], 'true');
+    final permMapboxUris = requestedUris
+        .where((u) => u.host == 'api.mapbox.com')
+        .toList();
+    expect(permMapboxUris.last.queryParameters['permanent'], 'true');
   });
 
   test('falls back to offline GeoNames dataset if online Mapbox API fails or errors', () async {
@@ -188,7 +195,9 @@ void main() {
   test('online Mapbox v6 requests fine types and formats street/neighborhood before city', () async {
     Uri? capturedUri;
     final mockClient = MockClient((req) async {
-      capturedUri = req.url;
+      if (req.url.host == 'api.mapbox.com') {
+        capturedUri = req.url;
+      }
       return http.Response(
         jsonEncode({
           'type': 'FeatureCollection',
@@ -243,20 +252,20 @@ void main() {
     expect(label.city, 'Lahore');
   });
 
-  test('offline gazetteer prioritizes PPLX and local PPL within 5km over broad city center', () async {
+  test('offline gazetteer prioritizes PPLX within 2.5km over closer city center', () async {
     final customJson = jsonEncode({
       'admin1': {'04': 'Punjab'},
       'places': [
         ['Lahore', 31.5580, 74.3507, '04', 'PPLA', 11126285],
-        // ~3.9 km away PPLX
-        ['Model Town', 31.5240, 74.3400, '04', 'PPLX', 0],
+        // ~1.8 km away PPLX
+        ['Model Town', 31.5350, 74.3410, '04', 'PPLX', 0],
       ],
     });
     final gazetteer = OfflinePakistanGazetteer(
       loadAssetJson: () async => customJson,
     );
 
-    // 1.1km from Lahore PPLA center vs ~3.4km from Model Town PPLX -> prefers neighborhood
+    // 1.1km from Lahore PPLA center vs ~1.8km from Model Town PPLX -> prefers neighborhood
     final nearPplx = await gazetteer.lookupNearest(
       latitude: 31.5510,
       longitude: 74.3430,
@@ -306,5 +315,95 @@ void main() {
     expect(offlineOnlyLabel.isResolved, isTrue);
     expect(offlineOnlyLabel.source, PlaceLabelSource.approvedDataset);
     expect(offlineOnlyLabel.canPersistToDatabase, isTrue);
+  });
+
+  test('online Nominatim reverse geocoding persists osm_nominatim with User-Agent & zoom=16', () async {
+    final requestedHosts = <String>[];
+    http.Request? nominatimReq;
+    final mockClient = MockClient((req) async {
+      requestedHosts.add(req.url.host);
+      if (req.url.host == 'nominatim.openstreetmap.org') {
+        nominatimReq = req;
+        return http.Response(
+          jsonEncode({
+            'display_name': 'Sultanpura Station, GT Road, Lahore, Punjab, Pakistan',
+            'name': 'Sultanpura Station',
+            'address': {
+              'railway': 'Sultanpura Station',
+              'suburb': 'Sultanpura',
+              'city': 'Lahore',
+              'state': 'Punjab',
+              'country': 'Pakistan',
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response('should not call mapbox', 500);
+    });
+
+    final service = MapboxReverseGeocodingService(
+      httpClient: mockClient,
+      connectivityService: connectivity,
+      offlineGazetteer: realGazetteer,
+      accessToken: 'pk.test_token',
+      permanentStorageEnabled: false,
+    );
+
+    final label = await service.reverseGeocode(
+      latitude: 31.5818,
+      longitude: 74.3510,
+    );
+
+    expect(requestedHosts, ['nominatim.openstreetmap.org']);
+    expect(nominatimReq?.url.queryParameters['zoom'], '16');
+    expect(nominatimReq?.url.queryParameters['format'], 'jsonv2');
+    expect(nominatimReq?.headers['User-Agent'], contains('RAHBAR-Safety-App'));
+    expect(label.source, PlaceLabelSource.osmNominatim);
+    expect(label.canPersistToDatabase, isTrue);
+    expect(label.displayLabel, 'Near Sultanpura Station, Lahore');
+    expect(label.city, 'Lahore');
+  });
+
+  test('offline curated Lahore hubs resolve Bhobtian Chowk accurately before raw GeoNames', () async {
+    final service = MapboxReverseGeocodingService(
+      httpClient: MockClient((_) async => http.Response('offline', 503)),
+      connectivityService: connectivity..results = [ConnectivityResult.none],
+      offlineGazetteer: realGazetteer,
+      accessToken: 'pk.test_token',
+      permanentStorageEnabled: false,
+    );
+
+    final label = await service.reverseGeocode(
+      latitude: 31.3916,
+      longitude: 74.2423,
+    );
+    expect(label.isResolved, isTrue);
+    expect(label.source, PlaceLabelSource.approvedDataset);
+    expect(label.displayLabel, 'Near Bhobtian Chowk, Lahore');
+  });
+
+  test('offline raw GeoNames enforces 2.5km cap for Near [place] and uses City, Province within 25km', () async {
+    final syntheticJson = jsonEncode({
+      'admin1': {'04': 'Punjab'},
+      'places': [
+        ['Lahore', 31.5580, 74.3507, '04', 'PPLA', 11126285],
+        // ~6.1 km away from query point (outside 2.5km max for Near [place])
+        ['Welsima', 31.3500, 74.2000, '04', 'PPL', 0],
+      ],
+    });
+    final gazetteer = OfflinePakistanGazetteer(
+      loadAssetJson: () async => syntheticJson,
+      enableCuratedHubs: false,
+    );
+
+    final label = await gazetteer.lookupNearest(
+      latitude: 31.3915,
+      longitude: 74.2422,
+    );
+    expect(label.isResolved, isTrue);
+    expect(label.displayLabel, 'Lahore, Punjab');
+    expect(label.displayLabel, isNot(contains('Near ')));
+    expect(label.displayLabel, isNot(contains('Welsima')));
   });
 }

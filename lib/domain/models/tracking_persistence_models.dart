@@ -65,6 +65,10 @@ enum TripEventType {
   tripCompleted('trip_completed'),
   networkLost('network_lost'),
   networkRestored('network_restored'),
+  gpsLost('gps_lost'),
+  gpsRestored('gps_restored'),
+  movementStopped('movement_stopped'),
+  movementResumed('movement_resumed'),
   sosActivated('sos_activated');
 
   final String dbValue;

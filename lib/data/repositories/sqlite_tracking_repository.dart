@@ -22,6 +22,10 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
     'sos_activated',
     'network_lost',
     'network_restored',
+    'gps_lost',
+    'gps_restored',
+    'movement_stopped',
+    'movement_resumed',
   ];
 
   static const Duration _baseRetryDelay = Duration(seconds: 30);
@@ -786,7 +790,7 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
     final rows = await db.query(
       'trip_events',
       where:
-          "(place_label IS NULL OR label_source = 'unresolved') AND latitude IS NOT NULL AND longitude IS NOT NULL AND event_type IN ($placeholders)",
+          "(place_label IS NULL OR label_source IN ('unresolved', 'offline_geonames', 'approved_dataset')) AND latitude IS NOT NULL AND longitude IS NOT NULL AND event_type IN ($placeholders)",
       whereArgs: _keyEventDbValues,
       orderBy: 'occurred_at_utc DESC',
       limit: limit,

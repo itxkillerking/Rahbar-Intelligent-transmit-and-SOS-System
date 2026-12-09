@@ -175,8 +175,14 @@ class TripEvent(Base):
         CheckConstraint(
             "event_type IN ('trip_started', 'destination_changed', 'route_deviation', "
             "'route_recalculated', 'trip_paused', 'trip_resumed', 'trip_stopped', "
-            "'trip_completed', 'network_lost', 'network_restored', 'sos_activated')",
+            "'trip_completed', 'network_lost', 'network_restored', 'gps_lost', "
+            "'gps_restored', 'movement_stopped', 'movement_resumed', 'sos_activated')",
             name="ck_trip_events_type",
+        ),
+        CheckConstraint(
+            "label_source IN ('unresolved', 'permanent_mapbox', 'osm_nominatim', "
+            "'approved_dataset', 'offline_search', 'manual_user')",
+            name="ck_trip_events_label_source",
         ),
         Index("ix_trip_events_trip_time", "trip_id", "occurred_at_utc"),
     )

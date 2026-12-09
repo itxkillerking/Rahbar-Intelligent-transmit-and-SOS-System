@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/logging/app_logger.dart';
 import '../domain/models/emergency_status.dart';
@@ -15,6 +16,7 @@ import '../domain/models/tracking_persistence_models.dart';
 import '../domain/repositories/tracking_persistence_repository.dart';
 import '../domain/services/destination_search_service.dart';
 import '../domain/services/location_service.dart';
+import '../domain/services/movement_dwell_detector.dart';
 import '../domain/services/reverse_geocoding_service.dart';
 import '../domain/services/route_calculation_service.dart';
 import '../domain/services/route_deviation_detector.dart';
@@ -65,6 +67,8 @@ class TelemetryState {
   final double? remainingRouteDurationSeconds;
   final List<DestinationSuggestion> searchSuggestions;
   final bool isSearchingDestination;
+  final TravelMode travelMode;
+  final bool isGpsSignalLost;
 
   TelemetryState({
     this.networkStatus = NetworkStatus.online,
@@ -100,6 +104,8 @@ class TelemetryState {
     this.remainingRouteDurationSeconds,
     this.searchSuggestions = const [],
     this.isSearchingDestination = false,
+    this.travelMode = TravelMode.autoArrow,
+    this.isGpsSignalLost = false,
   }) : lastUpdate = lastUpdate ?? DateTime.now();
 
   int get pendingSyncCount => pendingOutboxCount;
@@ -166,6 +172,8 @@ class TelemetryState {
     bool clearRemainingMetrics = false,
     List<DestinationSuggestion>? searchSuggestions,
     bool? isSearchingDestination,
+    TravelMode? travelMode,
+    bool? isGpsSignalLost,
   }) {
     return TelemetryState(
       networkStatus: networkStatus ?? this.networkStatus,
@@ -220,6 +228,8 @@ class TelemetryState {
       searchSuggestions: searchSuggestions ?? this.searchSuggestions,
       isSearchingDestination:
           isSearchingDestination ?? this.isSearchingDestination,
+      travelMode: travelMode ?? this.travelMode,
+      isGpsSignalLost: isGpsSignalLost ?? this.isGpsSignalLost,
     );
   }
 }
@@ -241,9 +251,14 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     TripEventType.sosActivated,
     TripEventType.networkLost,
     TripEventType.networkRestored,
+    TripEventType.gpsLost,
+    TripEventType.gpsRestored,
+    TripEventType.movementStopped,
+    TripEventType.movementResumed,
   };
 
   final Ref _ref;
+  final Duration _gpsLossTimeout;
 
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
   StreamSubscription<LocationFix>? _locationSubscription;
@@ -257,7 +272,10 @@ class TelemetryController extends StateNotifier<TelemetryState> {
   bool _disposed = false;
   final Set<String> _inFlightEventGeocodes = <String>{};
   final RouteDeviationDetector _deviationTracker = RouteDeviationDetector();
+  final MovementDwellDetector _movementDwellDetector = MovementDwellDetector();
   Timer? _searchDebounceTimer;
+  Timer? _gpsWatchdogTimer;
+  bool _gpsOutageRecorded = false;
   bool _isHandlingReroute = false;
   String? _lastRecordedSosEmergencyId;
 
@@ -267,8 +285,12 @@ class TelemetryController extends StateNotifier<TelemetryState> {
   late final DestinationSearchService _destinationSearch;
   late final RouteCalculationService _routeCalculator;
 
-  TelemetryController(this._ref, {TelemetryState? initialState})
-      : super(initialState ?? TelemetryState()) {
+  TelemetryController(
+    this._ref, {
+    TelemetryState? initialState,
+    Duration gpsLossTimeout = const Duration(seconds: 10),
+  })  : _gpsLossTimeout = gpsLossTimeout,
+        super(initialState ?? TelemetryState()) {
     _persistence = _ref.read(trackingPersistenceRepositoryProvider);
     _reverseGeocoding = _ref.read(reverseGeocodingServiceProvider);
     _syncWorker = _ref.read(syncWorkerProvider);
@@ -302,12 +324,39 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     return completer.future;
   }
 
+  static const String _travelModePrefsKey = 'rahbar_travel_mode';
+
   Future<void> _init() async {
+    unawaited(_loadSavedTravelMode());
     _initConnectivity();
     _initLocationStreams();
     _initEmergencyHook();
     await refreshLocationReadiness();
     await _reconcileAndRestorePersistence();
+  }
+
+  Future<void> _loadSavedTravelMode() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedKey = prefs.getString(_travelModePrefsKey);
+      if (savedKey != null && mounted) {
+        final mode = TravelMode.fromKey(savedKey);
+        if (state.travelMode != mode) {
+          state = state.copyWith(travelMode: mode);
+        }
+      }
+    } catch (_) {
+      // Safe fallback when SharedPreferences is unmocked in isolated unit tests.
+    }
+  }
+
+  Future<void> setTravelMode(TravelMode mode) async {
+    if (state.travelMode == mode) return;
+    state = state.copyWith(travelMode: mode);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_travelModePrefsKey, mode.key);
+    } catch (_) {}
   }
 
   void _initEmergencyHook() {
@@ -523,10 +572,71 @@ class TelemetryController extends StateNotifier<TelemetryState> {
   void dispose() {
     _disposed = true;
     _searchDebounceTimer?.cancel();
+    _gpsWatchdogTimer?.cancel();
     _connectivitySubscription?.cancel();
     _locationSubscription?.cancel();
     _readinessSubscription?.cancel();
     super.dispose();
+  }
+
+  void _startOrResetGpsWatchdog(String tripId) {
+    _gpsWatchdogTimer?.cancel();
+    if (_disposed) return;
+    _gpsWatchdogTimer = Timer(_gpsLossTimeout, () {
+      unawaited(_onGpsWatchdogExpired(tripId));
+    });
+  }
+
+  void _cancelGpsWatchdog() {
+    _gpsWatchdogTimer?.cancel();
+    _gpsWatchdogTimer = null;
+  }
+
+  Future<void> _onGpsWatchdogExpired(String expectedTripId) async {
+    if (!mounted ||
+        _disposed ||
+        state.trackingStatus != TrackingSessionStatus.active ||
+        state.activeTripId != expectedTripId ||
+        _gpsOutageRecorded) {
+      return;
+    }
+    _gpsOutageRecorded = true;
+    state = state.copyWith(isGpsSignalLost: true);
+    AppLogger.warning('GPS signal lost during active trip; attempting recovery.');
+
+    final ownerId = _activeOwnerUserId ?? 'local_anonymous';
+    final lastKnownFix = state.displayFix;
+    try {
+      final created = await _enqueueDbWrite(() async {
+        if (!mounted ||
+            state.activeTripId != expectedTripId ||
+            state.trackingStatus != TrackingSessionStatus.active) {
+          return null;
+        }
+        final evt = await _persistence.appendTripEvent(
+          tripId: expectedTripId,
+          ownerUserId: ownerId,
+          eventType: TripEventType.gpsLost,
+          fix: lastKnownFix,
+        );
+        final pending = await _persistence.countPendingOutbox();
+        final history = await _persistence.loadTripHistory(limit: 25);
+        if (mounted) {
+          state = state.copyWith(
+            pendingOutboxCount: pending,
+            tripHistory: history,
+          );
+        }
+        return evt;
+      });
+      if (created != null &&
+          created.latitude != null &&
+          created.longitude != null) {
+        unawaited(_resolveAndApplyEventLabel(created));
+      }
+    } catch (e) {
+      AppLogger.error('Failed recording gps_lost event', e);
+    }
   }
 
   Future<void> refreshPersistenceSummary() async {
@@ -644,6 +754,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     final preDest = state.selectedDestination;
     final preRoute = state.activeRoute;
     _deviationTracker.reset();
+    _movementDwellDetector.reset();
 
     late final TripRecord createdTrip;
     try {
@@ -734,6 +845,8 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     }
 
     await refreshPersistenceSummary();
+    _gpsOutageRecorded = false;
+    _startOrResetGpsWatchdog(createdTrip.tripId);
     _scheduleLatestEventGeocode(createdTrip.tripId, TripEventType.tripStarted);
     AppLogger.info('Live GPS tracking service started.');
     return true;
@@ -748,6 +861,9 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     if (!mounted) return false;
     if (!paused) return false;
 
+    _cancelGpsWatchdog();
+    _gpsOutageRecorded = false;
+    _movementDwellDetector.reset();
     final tripId = state.activeTripId;
     final ownerId = _activeOwnerUserId ?? 'local_anonymous';
     final snapshotFix = state.displayFix;
@@ -829,6 +945,9 @@ class TelemetryController extends StateNotifier<TelemetryState> {
         );
       });
       await refreshPersistenceSummary();
+      _gpsOutageRecorded = false;
+      state = state.copyWith(isGpsSignalLost: false);
+      _startOrResetGpsWatchdog(tripId);
       _scheduleLatestEventGeocode(tripId, TripEventType.tripResumed);
     }
 
@@ -863,7 +982,10 @@ class TelemetryController extends StateNotifier<TelemetryState> {
 
     _lastDistanceFix = null;
     _activeOwnerUserId = null;
+    _cancelGpsWatchdog();
+    _gpsOutageRecorded = false;
     _deviationTracker.reset();
+    _movementDwellDetector.reset();
     final readiness = await _locationService.checkReadiness();
     if (!mounted) return false;
 
@@ -879,6 +1001,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       clearActiveRoute: true,
       currentRouteVersion: 0,
       isOffRoute: false,
+      isGpsSignalLost: false,
       isNearDestination: false,
       clearRouteNoticeKey: true,
       clearRemainingMetrics: true,
@@ -962,6 +1085,46 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     }
     await setOrChangeDestination(selected);
     return true;
+  }
+
+  Future<SelectedDestination> selectDestinationByCoordinates(
+    double lat,
+    double lng,
+  ) async {
+    _searchDebounceTimer?.cancel();
+    _destinationSearch.resetSession();
+    final isOffline = state.networkStatus == NetworkStatus.offline;
+    state = state.copyWith(
+      searchSuggestions: const [],
+      isSearchingDestination: false,
+      isCalculatingRoute: true,
+      clearRouteNoticeKey: true,
+    );
+
+    final resolved = await _reverseGeocoding.reverseGeocode(
+      latitude: lat,
+      longitude: lng,
+      preferUrdu: _readPreferUrdu(),
+      offlineDatasetOnly: isOffline,
+    );
+
+    final fallbackLabel =
+        'Pinned location (${lat.toStringAsFixed(4)}, ${lng.toStringAsFixed(4)})';
+    final resolvedText = resolved.displayLabel?.trim();
+    final hasReadableLabel =
+        resolved.isResolved && resolvedText != null && resolvedText.isNotEmpty;
+    final destination = SelectedDestination(
+      name: hasReadableLabel ? resolvedText : 'Pinned location',
+      displayLabel: hasReadableLabel ? resolvedText : fallbackLabel,
+      latitude: lat,
+      longitude: lng,
+      isOfflineResult:
+          isOffline || resolved.source == PlaceLabelSource.approvedDataset,
+    );
+
+    if (!mounted) return destination;
+    await setOrChangeDestination(destination);
+    return destination;
   }
 
   Future<void> setOrChangeDestination(SelectedDestination? destination) async {
@@ -1200,6 +1363,16 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       return;
     }
 
+    if (tripId != null) {
+      _startOrResetGpsWatchdog(tripId);
+    }
+
+    final bool wasGpsLost = _gpsOutageRecorded || state.isGpsSignalLost;
+    if (wasGpsLost) {
+      _gpsOutageRecorded = false;
+      state = state.copyWith(isGpsSignalLost: false);
+    }
+
     final effectiveFix = _resolveEffectiveStreamFix(rawFix);
     _applyFixToMemoryState(
       effectiveFix,
@@ -1210,6 +1383,8 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     unawaited(_maybeResolveLiveDisplayLabel(effectiveFix));
 
     if (tripId == null) return;
+    final MovementDwellTransition? movementTransition =
+        _movementDwellDetector.evaluate(effectiveFix);
     _enqueueDbWrite(() async {
       if (!mounted ||
           state.trackingStatus != TrackingSessionStatus.active ||
@@ -1217,6 +1392,43 @@ class TelemetryController extends StateNotifier<TelemetryState> {
         return;
       }
       await _persistence.appendTrackPoint(tripId: tripId, fix: effectiveFix);
+      TripEventRecord? restoredEvent;
+      if (wasGpsLost) {
+        restoredEvent = await _persistence.appendTripEvent(
+          tripId: tripId,
+          ownerUserId: _activeOwnerUserId ?? 'local_anonymous',
+          eventType: TripEventType.gpsRestored,
+          fix: effectiveFix,
+        );
+      }
+      TripEventRecord? movementEvent;
+      if (movementTransition != null) {
+        final isResumed =
+            movementTransition.type == MovementTransitionType.resumed;
+        final eventFix = LocationFix(
+          latitude: movementTransition.latitude,
+          longitude: movementTransition.longitude,
+          accuracyMeters: effectiveFix.accuracyMeters,
+          speedMetersPerSec: effectiveFix.speedMetersPerSec,
+          headingDegrees: effectiveFix.headingDegrees,
+          timestamp: movementTransition.occurredAtUtc,
+          provider: effectiveFix.provider,
+          isMock: effectiveFix.isMock,
+        );
+        movementEvent = await _persistence.appendTripEvent(
+          tripId: tripId,
+          ownerUserId: _activeOwnerUserId ?? 'local_anonymous',
+          eventType: isResumed
+              ? TripEventType.movementResumed
+              : TripEventType.movementStopped,
+          fix: eventFix,
+          extraPayload: isResumed
+              ? <String, dynamic>{
+                  'stop_duration_sec': movementTransition.stopDurationSeconds,
+                }
+              : null,
+        );
+      }
       if (!mounted) return;
       final pending = await _persistence.countPendingOutbox();
       final history = await _persistence.loadTripHistory(limit: 25);
@@ -1225,6 +1437,12 @@ class TelemetryController extends StateNotifier<TelemetryState> {
         pendingOutboxCount: pending,
         tripHistory: history,
       );
+      if (restoredEvent != null) {
+        unawaited(_resolveAndApplyEventLabel(restoredEvent));
+      }
+      if (movementEvent != null) {
+        unawaited(_resolveAndApplyEventLabel(movementEvent));
+      }
     }).catchError((Object e) {
       if (mounted) {
         AppLogger.error('Failed persisting track point to SQLite', e);
@@ -1487,6 +1705,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       latitude: fix.latitude,
       longitude: fix.longitude,
       preferUrdu: preferUrdu,
+      offlineDatasetOnly: state.networkStatus == NetworkStatus.offline,
     );
     if (!mounted) return;
 
@@ -1539,14 +1758,14 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       if (evt.placeLabel != null &&
           evt.placeLabel!.isNotEmpty &&
           (evt.labelSource == PlaceLabelSource.permanentMapbox.dbValue ||
+              evt.labelSource == PlaceLabelSource.osmNominatim.dbValue ||
               isConnectivityOfflineEvent)) {
         continue;
       }
       if (!isConnectivityOfflineEvent &&
           evt.placeLabel != null &&
           evt.placeLabel!.isNotEmpty &&
-          (!_reverseGeocoding.isPermanentStorageEnabled ||
-              state.networkStatus == NetworkStatus.offline)) {
+          state.networkStatus == NetworkStatus.offline) {
         continue;
       }
       if (!isConnectivityOfflineEvent &&
@@ -1563,13 +1782,21 @@ class TelemetryController extends StateNotifier<TelemetryState> {
   }
 
   Future<void> _resolveDeferredKeyEventsSweep() async {
-    if (!mounted) return;
+    if (!mounted || state.networkStatus == NetworkStatus.offline) return;
     try {
-      final unresolved = await _enqueueDbWrite(
-        () => _persistence.getUnresolvedKeyEvents(limit: 5),
+      final candidates = await _enqueueDbWrite(
+        () => _persistence.getUnresolvedKeyEvents(limit: 8),
       );
-      for (final evt in unresolved) {
-        if (!mounted) return;
+      for (final evt in candidates) {
+        if (!mounted || state.networkStatus == NetworkStatus.offline) return;
+        final isOfflineConnectivityEvent =
+            evt.eventType == TripEventType.networkLost ||
+            evt.eventType == TripEventType.networkRestored;
+        if (isOfflineConnectivityEvent &&
+            evt.placeLabel != null &&
+            evt.placeLabel!.isNotEmpty) {
+          continue;
+        }
         await _resolveAndApplyEventLabel(evt);
       }
     } catch (e) {
@@ -1584,6 +1811,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     _inFlightEventGeocodes.add(event.eventId);
     try {
       final bool offlineDatasetOnly =
+          state.networkStatus == NetworkStatus.offline ||
           event.eventType == TripEventType.networkLost ||
           event.eventType == TripEventType.networkRestored;
       final resolved = await _reverseGeocoding.reverseGeocode(
@@ -1749,9 +1977,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     if (state.displayFix != null) {
       unawaited(_maybeResolveLiveDisplayLabel(state.displayFix!));
     }
-    if (_reverseGeocoding.isPermanentStorageEnabled) {
-      await _resolveDeferredKeyEventsSweep();
-    }
+    await _resolveDeferredKeyEventsSweep();
     if (mounted && state.pendingOutboxCount > 0) {
       unawaited(syncPendingRecords());
     }
@@ -1790,6 +2016,18 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       networkStatus: NetworkStatus.syncing,
       clearLastSyncError: true,
     );
+
+    // Upgrade offline/unresolved labels to exact OSM Nominatim street names before upload.
+    await _resolveDeferredKeyEventsSweep();
+    if (!mounted) {
+      return SyncRunSummary(
+        status: SyncRunStatus.deferredOffline,
+        syncedCount: 0,
+        retryCount: 0,
+        pendingRemaining: 0,
+        completedAtUtc: DateTime.now().toUtc(),
+      );
+    }
 
     late final SyncRunSummary summary;
     ({int pending, List<TripHistorySummary> history})? postSyncSnapshot;

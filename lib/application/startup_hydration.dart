@@ -131,6 +131,7 @@ class StartupHydrator {
     OfflinePakistanGazetteer? offlineGazetteer,
     RahbarTrackingDatabase? database,
     LocationService? locationService,
+    bool deferNonCriticalWork = false,
   }) async {
     final storage = tokenStorage ??
         TokenStorage(
@@ -156,34 +157,45 @@ class StartupHydrator {
         () => (prefsLoader ?? SharedPreferences.getInstance)(),
         const Duration(milliseconds: 500),
       );
-      final refreshFuture = _safeTimeout<String?>(
+      final refreshFuture = _safeTimedOutcome<String?>(
         () => storage.getRefreshToken(),
-        const Duration(milliseconds: 650),
+        const Duration(milliseconds: 900),
       );
-      final profileFuture = _safeTimeout<UserProfile?>(
+      final profileFuture = _safeTimedOutcome<UserProfile?>(
         () => storage.getCachedProfile(),
-        const Duration(milliseconds: 650),
+        const Duration(milliseconds: 900),
       );
       final connectivityFuture = _safeTimeout<List<ConnectivityResult>>(
         () => conn.checkConnectivity(),
-        const Duration(milliseconds: 400),
+        const Duration(milliseconds: 300),
       );
-      final sqliteFuture = _safeTimeout<_SqliteStartupSnapshot>(
-        () => _preloadSqliteSnapshot(sqliteRepo),
-        const Duration(milliseconds: 800),
-      );
-      final readinessFuture = _safeTimeout<LocationReadinessStatus>(
-        () => locService.checkReadiness(),
-        const Duration(milliseconds: 450),
-      );
-      final packagesFuture = _safeTimeout<List<OfflineMapPackage>>(
-        () => offlineRepo.loadAllPackageStates(),
-        const Duration(milliseconds: 500),
-      );
-      final gazetteerFuture = _safeTimeout<void>(
-        () => gazetteer.ensureLoaded(),
-        const Duration(milliseconds: 550),
-      );
+
+      final Future<_SqliteStartupSnapshot?> sqliteFuture = deferNonCriticalWork
+          ? Future<_SqliteStartupSnapshot?>.value(null)
+          : _safeTimeout<_SqliteStartupSnapshot>(
+              () => _preloadSqliteSnapshot(sqliteRepo),
+              const Duration(milliseconds: 800),
+            );
+      final Future<LocationReadinessStatus?> readinessFuture =
+          deferNonCriticalWork
+              ? Future<LocationReadinessStatus?>.value(null)
+              : _safeTimeout<LocationReadinessStatus>(
+                  () => locService.checkReadiness(),
+                  const Duration(milliseconds: 450),
+                );
+      final Future<List<OfflineMapPackage>?> packagesFuture =
+          deferNonCriticalWork
+              ? Future<List<OfflineMapPackage>?>.value(null)
+              : _safeTimeout<List<OfflineMapPackage>>(
+                  () => offlineRepo.loadAllPackageStates(),
+                  const Duration(milliseconds: 500),
+                );
+      final Future<void> gazetteerFuture = deferNonCriticalWork
+          ? Future<void>.value()
+          : _safeTimeout<void>(
+              () => gazetteer.ensureLoaded(),
+              const Duration(milliseconds: 550),
+            );
 
       final results = await Future.wait<dynamic>(<Future<dynamic>>[
         prefsFuture,
@@ -197,8 +209,10 @@ class StartupHydrator {
       ]);
 
       final prefs = results[0] as SharedPreferences?;
-      final refreshToken = results[1] as String?;
-      final cachedProfile = results[2] as UserProfile?;
+      final refreshOutcome = results[1] as _TimedOutcome<String?>;
+      final profileOutcome = results[2] as _TimedOutcome<UserProfile?>;
+      final refreshToken = refreshOutcome.value;
+      final cachedProfile = profileOutcome.value;
       final connectivityResults = results[3] as List<ConnectivityResult>?;
       final sqliteSnapshot = results[4] as _SqliteStartupSnapshot?;
       final readiness =
@@ -219,7 +233,9 @@ class StartupHydrator {
 
       final AuthStateData? initialAuthState = _resolveInitialAuthState(
         refreshToken: refreshToken,
+        refreshTimedOut: refreshOutcome.timedOut,
         cachedProfile: cachedProfile,
+        profileTimedOut: profileOutcome.timedOut,
       );
 
       final OfflineMapState? initialOfflineMapState =
@@ -270,12 +286,22 @@ class StartupHydrator {
 
   static AuthStateData? _resolveInitialAuthState({
     required String? refreshToken,
+    required bool refreshTimedOut,
     required UserProfile? cachedProfile,
+    required bool profileTimedOut,
   }) {
+    if (refreshTimedOut) {
+      // Slow Android KeyStore hydration must show the splash loader rather
+      // than briefly flashing the login/OTP screen before checkSession finishes.
+      return AuthStateData(status: AuthState.checkingSession);
+    }
     if (refreshToken == null ||
         refreshToken.trim().isEmpty ||
         TokenStorage.isJwtExpired(refreshToken)) {
       return AuthStateData(status: AuthState.unauthenticated);
+    }
+    if (profileTimedOut) {
+      return AuthStateData(status: AuthState.checkingSession);
     }
     if (cachedProfile != null) {
       return AuthStateData(
@@ -285,8 +311,8 @@ class StartupHydrator {
         profile: cachedProfile,
       );
     }
-    // Session token exists, wait for backend /me to determine profile completion.
-    return null;
+    // Session token exists, wait cleanly in splash for backend /me check.
+    return AuthStateData(status: AuthState.checkingSession);
   }
 
   static OfflineMapState? _resolveInitialOfflineMapState({
@@ -331,6 +357,27 @@ class StartupHydrator {
     );
   }
 
+  static Future<_TimedOutcome<T>> _safeTimedOutcome<T>(
+    Future<T> Function() action,
+    Duration timeout,
+  ) async {
+    try {
+      var didTimeout = false;
+      final value = await action().timeout(
+        timeout,
+        onTimeout: () {
+          didTimeout = true;
+          throw TimeoutException('Startup hydration timed out');
+        },
+      );
+      return _TimedOutcome<T>(value: value, timedOut: didTimeout);
+    } on TimeoutException {
+      return _TimedOutcome<T>(value: null, timedOut: true);
+    } catch (_) {
+      return _TimedOutcome<T>(value: null, timedOut: false);
+    }
+  }
+
   static Future<T?> _safeTimeout<T>(
     Future<T> Function() action,
     Duration timeout,
@@ -341,6 +388,16 @@ class StartupHydrator {
       return null;
     }
   }
+}
+
+class _TimedOutcome<T> {
+  final T? value;
+  final bool timedOut;
+
+  const _TimedOutcome({
+    required this.value,
+    required this.timedOut,
+  });
 }
 
 class _SqliteStartupSnapshot {

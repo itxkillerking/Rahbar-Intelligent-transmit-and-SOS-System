@@ -25,6 +25,10 @@ TripEventTypeLiteral = Literal[
     "trip_completed",
     "network_lost",
     "network_restored",
+    "gps_lost",
+    "gps_restored",
+    "movement_stopped",
+    "movement_resumed",
     "sos_activated",
 ]
 
@@ -32,6 +36,7 @@ LabelSourceLiteral = Literal[
     "unresolved",
     "temporary_display",
     "permanent_mapbox",
+    "osm_nominatim",
     "approved_dataset",
     "offline_search",
     "manual_user",

@@ -1,5 +1,23 @@
 import 'dart:convert';
 
+enum TravelMode {
+  autoArrow('auto_arrow'),
+  train('train'),
+  bus('bus'),
+  bike('bike'),
+  car('car');
+
+  final String key;
+  const TravelMode(this.key);
+
+  static TravelMode fromKey(String? raw) {
+    for (final mode in TravelMode.values) {
+      if (mode.key == raw) return mode;
+    }
+    return TravelMode.autoArrow;
+  }
+}
+
 class LatLngPoint {
   final double latitude;
   final double longitude;

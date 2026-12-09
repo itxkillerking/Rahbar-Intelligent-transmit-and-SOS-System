@@ -535,4 +535,386 @@ void main() {
     expect(keepPerm?.labelSource, 'permanent_mapbox');
     expect(keepPerm?.placeLabel, 'Near Liberty Roundabout, Lahore');
   });
+
+  test('upgrades v2 SQLite schema cleanly to v3 preserving rows and enabling gps_lost/gps_restored and osm_nominatim', () async {
+    final v2DbPath = p.join(tempDir.path, 'legacy_v2.db');
+    final rawV2Db = await databaseFactoryFfi.openDatabase(
+      v2DbPath,
+      options: OpenDatabaseOptions(
+        version: 2,
+        onCreate: (db, version) async {
+          await db.execute('''
+            CREATE TABLE trips (
+              trip_id TEXT PRIMARY KEY,
+              owner_user_id TEXT NOT NULL,
+              status TEXT NOT NULL,
+              started_at_utc TEXT NOT NULL,
+              ended_at_utc TEXT,
+              origin_lat REAL,
+              origin_lng REAL,
+              origin_label TEXT,
+              destination_lat REAL,
+              destination_lng REAL,
+              destination_label TEXT,
+              current_route_version INTEGER NOT NULL DEFAULT 0,
+              offline_package_id TEXT,
+              created_at_utc TEXT NOT NULL,
+              updated_at_utc TEXT NOT NULL
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE track_points (
+              point_id TEXT PRIMARY KEY,
+              trip_id TEXT NOT NULL,
+              sequence_no INTEGER NOT NULL,
+              captured_at_utc TEXT NOT NULL,
+              latitude REAL NOT NULL,
+              longitude REAL NOT NULL,
+              accuracy_m REAL,
+              speed_mps REAL,
+              bearing_deg REAL,
+              altitude_m REAL,
+              provider TEXT NOT NULL,
+              is_mocked INTEGER NOT NULL DEFAULT 0,
+              sync_status TEXT NOT NULL DEFAULT 'pending',
+              retry_count INTEGER NOT NULL DEFAULT 0
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE trip_routes (
+              route_id TEXT PRIMARY KEY,
+              trip_id TEXT NOT NULL,
+              version_no INTEGER NOT NULL,
+              origin_lat REAL NOT NULL,
+              origin_lng REAL NOT NULL,
+              destination_lat REAL NOT NULL,
+              destination_lng REAL NOT NULL,
+              geometry_json TEXT NOT NULL,
+              distance_m REAL NOT NULL,
+              duration_s REAL NOT NULL,
+              router_origin TEXT NOT NULL,
+              created_at_utc TEXT NOT NULL
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE trip_events (
+              event_id TEXT PRIMARY KEY,
+              trip_id TEXT NOT NULL REFERENCES trips(trip_id) ON DELETE CASCADE,
+              owner_user_id TEXT NOT NULL,
+              event_type TEXT NOT NULL CHECK (
+                event_type IN (
+                  'trip_started', 'destination_changed', 'route_deviation',
+                  'route_recalculated', 'trip_paused', 'trip_resumed',
+                  'trip_stopped', 'trip_completed', 'network_lost',
+                  'network_restored', 'sos_activated'
+                )
+              ),
+              occurred_at_utc TEXT NOT NULL,
+              latitude REAL,
+              longitude REAL,
+              place_label TEXT,
+              label_source TEXT NOT NULL DEFAULT 'unresolved',
+              resolved_at_utc TEXT,
+              old_value TEXT,
+              new_value TEXT,
+              route_version_before INTEGER,
+              route_version_after INTEGER,
+              payload_json TEXT,
+              sync_status TEXT NOT NULL DEFAULT 'pending' CHECK (
+                sync_status IN ('pending', 'uploading', 'synced', 'retry_required')
+              )
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE sync_outbox (
+              outbox_id TEXT PRIMARY KEY,
+              entity_type TEXT NOT NULL,
+              entity_id TEXT NOT NULL,
+              trip_id TEXT NOT NULL,
+              payload_json TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'pending',
+              retry_count INTEGER NOT NULL DEFAULT 0,
+              next_retry_at_utc TEXT,
+              last_error TEXT,
+              created_at_utc TEXT NOT NULL,
+              updated_at_utc TEXT NOT NULL
+            )
+          ''');
+          await db.insert('trips', {
+            'trip_id': 'v2-trip-1',
+            'owner_user_id': 'owner-v2',
+            'status': 'active',
+            'started_at_utc': '2026-12-08T08:00:00Z',
+            'created_at_utc': '2026-12-08T08:00:00Z',
+            'updated_at_utc': '2026-12-08T08:00:00Z',
+          });
+          await db.insert('trip_events', {
+            'event_id': 'v2-event-1',
+            'trip_id': 'v2-trip-1',
+            'owner_user_id': 'owner-v2',
+            'event_type': 'trip_started',
+            'occurred_at_utc': '2026-12-08T08:00:00Z',
+            'latitude': 31.5204,
+            'longitude': 74.3587,
+            'place_label': 'Lahore, Punjab',
+            'label_source': 'approved_dataset',
+          });
+        },
+      ),
+    );
+    await rawV2Db.close();
+
+    final upgradedDb = RahbarTrackingDatabase(
+      databaseFactoryOverride: databaseFactoryFfi,
+      databasePathOverride: v2DbPath,
+    );
+    final upgradedRepo = SqliteTrackingRepository(database: upgradedDb);
+    try {
+      final beforeInsert = await upgradedRepo.getTripDetails('v2-trip-1');
+      expect(beforeInsert, isNotNull);
+      expect(beforeInsert!.events.single.eventId, 'v2-event-1');
+      expect(beforeInsert.events.single.placeLabel, 'Lahore, Punjab');
+
+      final lost = await upgradedRepo.appendTripEvent(
+        tripId: 'v2-trip-1',
+        ownerUserId: 'owner-v2',
+        eventType: TripEventType.gpsLost,
+        fix: LocationFix(
+          latitude: 31.5818,
+          longitude: 74.3510,
+          accuracyMeters: 8.0,
+          timestamp: DateTime.utc(2026, 12, 8, 8, 2, 0),
+        ),
+      );
+      final restored = await upgradedRepo.appendTripEvent(
+        tripId: 'v2-trip-1',
+        ownerUserId: 'owner-v2',
+        eventType: TripEventType.gpsRestored,
+        fix: LocationFix(
+          latitude: 31.5820,
+          longitude: 74.3515,
+          accuracyMeters: 7.0,
+          timestamp: DateTime.utc(2026, 12, 8, 8, 3, 0),
+        ),
+      );
+      await upgradedRepo.updateEventPlaceLabel(
+        eventId: restored.eventId,
+        resolvedLabel: ResolvedPlaceLabel(
+          displayLabel: 'Near Sultanpura Station, Lahore',
+          city: 'Lahore',
+          source: PlaceLabelSource.osmNominatim,
+          resolvedAtUtc: DateTime.utc(2026, 12, 8, 8, 3, 5),
+        ),
+      );
+
+      final afterInsert = await upgradedRepo.getTripDetails('v2-trip-1');
+      expect(afterInsert!.events.map((e) => e.eventType), [
+        TripEventType.tripStarted,
+        TripEventType.gpsLost,
+        TripEventType.gpsRestored,
+      ]);
+      expect(lost.eventId, isNotEmpty);
+      expect(
+        afterInsert.events.last.labelSource,
+        'osm_nominatim',
+      );
+
+      // SQLite CHECK constraint still rejects temporary_display directly
+      final rawDb = await upgradedDb.database;
+      await expectLater(
+        rawDb.insert('trip_events', {
+          'event_id': 'bad-temp-label',
+          'trip_id': 'v2-trip-1',
+          'owner_user_id': 'owner-v2',
+          'event_type': 'trip_started',
+          'occurred_at_utc': '2026-12-08T08:04:00Z',
+          'label_source': 'temporary_display',
+        }),
+        throwsA(isA<DatabaseException>()),
+      );
+    } finally {
+      await upgradedDb.close();
+    }
+  });
+
+  test('upgrades v3 SQLite schema cleanly to v4 preserving rows and enabling movement_stopped/movement_resumed', () async {
+    final v3DbPath = p.join(tempDir.path, 'legacy_v3.db');
+    final rawV3Db = await databaseFactoryFfi.openDatabase(
+      v3DbPath,
+      options: OpenDatabaseOptions(
+        version: 3,
+        onCreate: (db, version) async {
+          await db.execute('''
+            CREATE TABLE trips (
+              trip_id TEXT PRIMARY KEY,
+              owner_user_id TEXT NOT NULL,
+              status TEXT NOT NULL,
+              started_at_utc TEXT NOT NULL,
+              ended_at_utc TEXT,
+              origin_lat REAL,
+              origin_lng REAL,
+              origin_label TEXT,
+              destination_lat REAL,
+              destination_lng REAL,
+              destination_label TEXT,
+              current_route_version INTEGER NOT NULL DEFAULT 0,
+              offline_package_id TEXT,
+              created_at_utc TEXT NOT NULL,
+              updated_at_utc TEXT NOT NULL
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE track_points (
+              point_id TEXT PRIMARY KEY,
+              trip_id TEXT NOT NULL,
+              sequence_no INTEGER NOT NULL,
+              captured_at_utc TEXT NOT NULL,
+              latitude REAL NOT NULL,
+              longitude REAL NOT NULL,
+              accuracy_m REAL,
+              speed_mps REAL,
+              bearing_deg REAL,
+              altitude_m REAL,
+              provider TEXT NOT NULL,
+              is_mocked INTEGER NOT NULL DEFAULT 0,
+              sync_status TEXT NOT NULL DEFAULT 'pending',
+              retry_count INTEGER NOT NULL DEFAULT 0
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE trip_routes (
+              route_id TEXT PRIMARY KEY,
+              trip_id TEXT NOT NULL,
+              version_no INTEGER NOT NULL,
+              origin_lat REAL NOT NULL,
+              origin_lng REAL NOT NULL,
+              destination_lat REAL NOT NULL,
+              destination_lng REAL NOT NULL,
+              geometry_json TEXT NOT NULL,
+              distance_m REAL NOT NULL,
+              duration_s REAL NOT NULL,
+              router_origin TEXT NOT NULL,
+              created_at_utc TEXT NOT NULL
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE trip_events (
+              event_id TEXT PRIMARY KEY,
+              trip_id TEXT NOT NULL REFERENCES trips(trip_id) ON DELETE CASCADE,
+              owner_user_id TEXT NOT NULL,
+              event_type TEXT NOT NULL CHECK (
+                event_type IN (
+                  'trip_started', 'destination_changed', 'route_deviation',
+                  'route_recalculated', 'trip_paused', 'trip_resumed',
+                  'trip_stopped', 'trip_completed', 'network_lost',
+                  'network_restored', 'gps_lost', 'gps_restored', 'sos_activated'
+                )
+              ),
+              occurred_at_utc TEXT NOT NULL,
+              latitude REAL,
+              longitude REAL,
+              place_label TEXT,
+              label_source TEXT NOT NULL DEFAULT 'unresolved' CHECK (
+                label_source IN (
+                  'approved_dataset', 'offline_geonames', 'offline_search',
+                  'permanent_mapbox', 'permanent_geocoding', 'osm_nominatim',
+                  'unresolved'
+                )
+              ),
+              resolved_at_utc TEXT,
+              old_value TEXT,
+              new_value TEXT,
+              route_version_before INTEGER,
+              route_version_after INTEGER,
+              payload_json TEXT,
+              sync_status TEXT NOT NULL DEFAULT 'pending' CHECK (
+                sync_status IN ('pending', 'uploading', 'synced', 'retry_required')
+              )
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE sync_outbox (
+              outbox_id TEXT PRIMARY KEY,
+              entity_type TEXT NOT NULL,
+              entity_id TEXT NOT NULL,
+              trip_id TEXT NOT NULL,
+              payload_json TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'pending',
+              retry_count INTEGER NOT NULL DEFAULT 0,
+              next_retry_at_utc TEXT,
+              last_error TEXT,
+              created_at_utc TEXT NOT NULL,
+              updated_at_utc TEXT NOT NULL
+            )
+          ''');
+          await db.insert('trips', {
+            'trip_id': 'v3-trip-1',
+            'owner_user_id': 'owner-v3',
+            'status': 'active',
+            'started_at_utc': '2026-12-09T08:00:00Z',
+            'created_at_utc': '2026-12-09T08:00:00Z',
+            'updated_at_utc': '2026-12-09T08:00:00Z',
+          });
+          await db.insert('trip_events', {
+            'event_id': 'v3-event-1',
+            'trip_id': 'v3-trip-1',
+            'owner_user_id': 'owner-v3',
+            'event_type': 'gps_lost',
+            'occurred_at_utc': '2026-12-09T08:01:00Z',
+            'latitude': 31.5204,
+            'longitude': 74.3587,
+            'place_label': 'Near Sultanpura Station, Lahore',
+            'label_source': 'osm_nominatim',
+          });
+        },
+      ),
+    );
+    await rawV3Db.close();
+
+    final upgradedV4Db = RahbarTrackingDatabase(
+      databaseFactoryOverride: databaseFactoryFfi,
+      databasePathOverride: v3DbPath,
+    );
+    final upgradedV4Repo = SqliteTrackingRepository(database: upgradedV4Db);
+    try {
+      final before = await upgradedV4Repo.getTripDetails('v3-trip-1');
+      expect(before, isNotNull);
+      expect(before!.events.single.eventType, TripEventType.gpsLost);
+      expect(before.events.single.placeLabel, 'Near Sultanpura Station, Lahore');
+
+      await upgradedV4Repo.appendTripEvent(
+        tripId: 'v3-trip-1',
+        ownerUserId: 'owner-v3',
+        eventType: TripEventType.movementStopped,
+        fix: LocationFix(
+          latitude: 31.5204,
+          longitude: 74.3587,
+          accuracyMeters: 7.0,
+          timestamp: DateTime.utc(2026, 12, 9, 8, 2, 0),
+        ),
+      );
+      await upgradedV4Repo.appendTripEvent(
+        tripId: 'v3-trip-1',
+        ownerUserId: 'owner-v3',
+        eventType: TripEventType.movementResumed,
+        fix: LocationFix(
+          latitude: 31.5210,
+          longitude: 74.3590,
+          accuracyMeters: 7.0,
+          timestamp: DateTime.utc(2026, 12, 9, 8, 3, 15),
+        ),
+        extraPayload: const <String, dynamic>{'stop_duration_sec': 75},
+      );
+
+      final after = await upgradedV4Repo.getTripDetails('v3-trip-1');
+      expect(after!.events.map((e) => e.eventType), [
+        TripEventType.gpsLost,
+        TripEventType.movementStopped,
+        TripEventType.movementResumed,
+      ]);
+      expect(after.events.last.payloadJson, contains('75'));
+    } finally {
+      await upgradedV4Db.close();
+    }
+  });
 }
