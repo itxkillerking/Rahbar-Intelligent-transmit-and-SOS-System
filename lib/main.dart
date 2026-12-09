@@ -10,6 +10,7 @@ import 'package:rahbar/services/hardware/hardware_emergency_trigger_service.dart
 import 'package:rahbar/services/widgets/widget_communication_service.dart';
 import 'package:rahbar/application/locale_controller.dart';
 import 'package:rahbar/application/offline_map_controller.dart';
+import 'package:rahbar/application/offline_sos_sms_coordinator.dart';
 import 'package:rahbar/application/providers.dart';
 import 'package:rahbar/application/startup_hydration.dart';
 
@@ -29,6 +30,7 @@ Future<void> main() async {
   // Eagerly initialize background listeners
   container.read(hardwareEmergencyTriggerServiceProvider);
   container.read(widgetCommunicationServiceProvider);
+  container.read(offlineSosSmsCoordinatorProvider);
 
   runApp(
     UncontrolledProviderScope(

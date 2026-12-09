@@ -68,6 +68,7 @@ class GuardianLinkResponse(BaseModel):
     counterpart_display_name: str
     counterpart_rahbar_account_number: str
     counterpart_masked_phone: str
+    sms_phone_number: Optional[str] = None
     relationship: str
     status: GuardianLinkStatusLiteral
     is_primary: bool

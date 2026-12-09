@@ -106,6 +106,7 @@ class GuardianLinkItem {
   final String counterpartName;
   final String counterpartAccountNumber;
   final String maskedPhone;
+  final String? smsPhoneNumber;
   final String relationship;
   final GuardianLinkStatus status;
   final bool isPrimary;
@@ -120,6 +121,7 @@ class GuardianLinkItem {
     required this.counterpartName,
     required this.counterpartAccountNumber,
     required this.maskedPhone,
+    this.smsPhoneNumber,
     required this.relationship,
     required this.status,
     required this.isPrimary,
@@ -152,6 +154,7 @@ class GuardianLinkItem {
       counterpartAccountNumber:
           (json['counterpart_rahbar_account_number'] ?? '').toString(),
       maskedPhone: (json['counterpart_masked_phone'] ?? '***').toString(),
+      smsPhoneNumber: json['sms_phone_number']?.toString(),
       relationship: (json['relationship'] ?? '').toString(),
       status: GuardianLinkStatus.fromApi(json['status']?.toString()),
       isPrimary: json['is_primary'] == true,

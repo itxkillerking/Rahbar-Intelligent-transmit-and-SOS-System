@@ -214,6 +214,17 @@
   - [offline_sms_gateway.dart](file:///d:/Project-RahbAR-FYP/lib/data/services/offline_sms_gateway.dart), [providers.dart](file:///d:/Project-RahbAR-FYP/lib/application/providers.dart), & [offline_sms_gateway_test.dart](file:///d:/Project-RahbAR-FYP/test/data/offline_sms_gateway_test.dart) — Added `OfflineSmsGateway` (`MethodChannelOfflineSmsGateway`), `offlineSmsGatewayProvider`, and `TestDefaultBinaryMessengerBinding` tests.
 - **Verification:** `flutter analyze --no-pub` passed on modified/added Dart files (`flutter test` pending PowerShell run).
 
+---
+
+## Entry #18 — Phase 2 Batch 2B / Task 3A: Accepted-Only SMS Phone Cache & Offline SOS SMS Coordinator (`feat/phase2b-offline-sms`)
+- **Branch:** `feat/phase2b-offline-sms`
+- **Implemented:**
+  - [guardian.py](file:///d:/Project-RahbAR-FYP/rahbar-backend/app/schemas/guardian.py), [guardian_service.py](file:///d:/Project-RahbAR-FYP/rahbar-backend/app/application/services/guardian_service.py), & [test_api_guardians.py](file:///d:/Project-RahbAR-FYP/rahbar-backend/tests/test_api_guardians.py) — Exposed optional `sms_phone_number` on `GuardianLinkResponse` strictly when `link.status == 'accepted'` (remains `None` on `pending`/`rejected`/`revoked` links and omitted from `GuardianLookupPreview`), with backend API assertions.
+  - [api_config.dart](file:///d:/Project-RahbAR-FYP/lib/core/network/api_config.dart), [guardian.dart](file:///d:/Project-RahbAR-FYP/lib/domain/models/guardian.dart), [offline_sms_recipient_cache.dart](file:///d:/Project-RahbAR-FYP/lib/data/services/offline_sms_recipient_cache.dart) *(added)*, [providers.dart](file:///d:/Project-RahbAR-FYP/lib/application/providers.dart), & [guardian_controller.dart](file:///d:/Project-RahbAR-FYP/lib/application/guardian_controller.dart) — Added `RAHBAR_COMMAND_CENTER_SMS` config, `GuardianLinkItem.smsPhoneNumber`, `SharedPreferences`-backed `OfflineSmsRecipientCache`, and automatic cache sync on guardian overview/link/contact updates.
+  - [offline_sos_sms_coordinator.dart](file:///d:/Project-RahbAR-FYP/lib/application/offline_sos_sms_coordinator.dart) *(added)* & [main.dart](file:///d:/Project-RahbAR-FYP/lib/main.dart) — Added `OfflineSosSmsCoordinator` (listening to SOS active state + `NetworkStatus.offline`) to send initial `RHB|HIST|...` day-stops summary, immediate `RHB|SOS|...` location burst, 2.5-min batched trail updates, and cooldown-guarded `S:LOW`/`S:DROP` fading-signal alerts cleanly stopping when back online or resolved; seeded initial signal level into `CellularSignalEvaluator` before stream subscription and sequenced initial burst ahead of stream/periodic timers.
+  - [offline_sos_sms_coordinator_test.dart](file:///d:/Project-RahbAR-FYP/test/application/offline_sos_sms_coordinator_test.dart) *(added)* — Targeted tests covering online-SOS suppression, offline initial `HIST` + `SOS` + deterministic `_FakePeriodicTimer` batched trail, `3 -> 1` fading cellular signal `S:DROP` alert with cooldown, and immediate shutdown on reconnect or SOS resolution.
+- **Verification:** `flutter analyze --no-pub` and Python `py_compile` checks passed on modified/added files after signal-transition and test-determinism fixes (`flutter test` / `pytest` pending PowerShell run).
+
 
 
 

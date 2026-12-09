@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../domain/models/guardian.dart';
@@ -88,16 +90,28 @@ class GuardianController extends StateNotifier<GuardianState> {
 
   GuardianRepository get _repo => _ref.read(guardianRepositoryProvider);
 
+  Future<void> _syncOverviewAndCache(
+    GuardianNetworkOverview overview, {
+    bool clearLookup = false,
+  }) async {
+    state = state.copyWith(
+      overview: overview,
+      isLoading: false,
+      isSubmitting: false,
+      clearLookupPreview: clearLookup,
+      clearError: true,
+    );
+    try {
+      await _ref.read(offlineSmsRecipientCacheProvider).saveFromOverview(overview);
+    } catch (_) {}
+  }
+
   Future<void> loadOverview() async {
     state = state.copyWith(isLoading: true, clearError: true);
     try {
       final overview = await _repo.fetchOverview();
       if (!mounted) return;
-      state = state.copyWith(
-        overview: overview,
-        isLoading: false,
-        clearError: true,
-      );
+      await _syncOverviewAndCache(overview);
     } catch (e) {
       if (!mounted) return;
       state = state.copyWith(isLoading: false, error: e.toString());
@@ -154,12 +168,7 @@ class GuardianController extends StateNotifier<GuardianState> {
       );
       final overview = await _repo.fetchOverview();
       if (!mounted) return true;
-      state = state.copyWith(
-        overview: overview,
-        isSubmitting: false,
-        clearLookupPreview: true,
-        clearError: true,
-      );
+      await _syncOverviewAndCache(overview, clearLookup: true);
       return true;
     } catch (e) {
       if (!mounted) return false;
@@ -177,11 +186,7 @@ class GuardianController extends StateNotifier<GuardianState> {
       await _repo.respondToRequest(linkId: linkId, action: action);
       final overview = await _repo.fetchOverview();
       if (!mounted) return true;
-      state = state.copyWith(
-        overview: overview,
-        isSubmitting: false,
-        clearError: true,
-      );
+      await _syncOverviewAndCache(overview);
       return true;
     } catch (e) {
       if (!mounted) return false;
@@ -196,11 +201,7 @@ class GuardianController extends StateNotifier<GuardianState> {
       await _repo.revokeLink(linkId);
       final overview = await _repo.fetchOverview();
       if (!mounted) return true;
-      state = state.copyWith(
-        overview: overview,
-        isSubmitting: false,
-        clearError: true,
-      );
+      await _syncOverviewAndCache(overview);
       return true;
     } catch (e) {
       if (!mounted) return false;
@@ -223,11 +224,7 @@ class GuardianController extends StateNotifier<GuardianState> {
       );
       final overview = await _repo.fetchOverview();
       if (!mounted) return true;
-      state = state.copyWith(
-        overview: overview,
-        isSubmitting: false,
-        clearError: true,
-      );
+      await _syncOverviewAndCache(overview);
       return true;
     } catch (e) {
       if (!mounted) return false;
@@ -242,11 +239,7 @@ class GuardianController extends StateNotifier<GuardianState> {
       await _repo.deleteEmergencyContact(contactId);
       final overview = await _repo.fetchOverview();
       if (!mounted) return true;
-      state = state.copyWith(
-        overview: overview,
-        isSubmitting: false,
-        clearError: true,
-      );
+      await _syncOverviewAndCache(overview);
       return true;
     } catch (e) {
       if (!mounted) return false;

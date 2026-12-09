@@ -412,6 +412,7 @@ async def test_guardian_lookup_invite_accept_and_anti_stranger_rbac():
             assert invite_res.status_code == 201
             link_id = invite_res.json()["id"]
             assert invite_res.json()["status"] == "pending"
+            assert invite_res.json()["sms_phone_number"] is None
 
             # Requester CANNOT self-accept
             self_acc = await ac.post(
@@ -438,6 +439,14 @@ async def test_guardian_lookup_invite_accept_and_anti_stranger_rbac():
             )
             assert accept_res.status_code == 200
             assert accept_res.json()["status"] == "accepted"
+            assert accept_res.json()["sms_phone_number"] == ward.phone_number
+
+            # Requester overview now sees accepted guardian's real SMS phone number
+            active_user["current"] = ward
+            overview_res = await ac.get("/api/v1/guardians/overview")
+            assert overview_res.status_code == 200
+            assert overview_res.json()["my_guardians"][0]["sms_phone_number"] == guardian.phone_number
+            active_user["current"] = guardian
 
             live_res = await ac.get(f"/api/v1/guardians/wards/{ward.id}/live-summary")
             assert live_res.status_code == 200

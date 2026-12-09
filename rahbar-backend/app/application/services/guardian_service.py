@@ -110,6 +110,11 @@ class GuardianService:
             if counterpart is not None
             else "***"
         )
+        sms_phone = (
+            counterpart.phone_number
+            if link.status == "accepted" and counterpart is not None
+            else None
+        )
         return GuardianLinkResponse(
             id=link.id,
             requester_user_id=link.requester_user_id,
@@ -118,6 +123,7 @@ class GuardianService:
             counterpart_display_name=display_name,
             counterpart_rahbar_account_number=account_num,
             counterpart_masked_phone=masked_phone,
+            sms_phone_number=sms_phone,
             relationship=link.relationship,
             status=link.status,  # type: ignore[arg-type]
             is_primary=link.is_primary,
