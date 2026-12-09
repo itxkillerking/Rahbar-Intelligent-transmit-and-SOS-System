@@ -247,6 +247,17 @@
   - [auto_trip_detector_test.dart](file:///d:/Project-RahbAR-FYP/test/domain/auto_trip_detector_test.dart) *(added)* — Unit tests covering all detector thresholds, transitions, SOS lock behavior, and retention policy rules.
 - **Verification:** `flutter analyze --no-pub` passed on all newly added Dart files (`flutter test` pending PowerShell run).
 
+---
+
+## Entry #21 — Phase 2 Batch 2C / Task 2: Auto-Trip Coordinator, SQLite v5 Persistence & SOS-Locked Cleanup (`feat/phase2c-auto-trip`)
+- **Branch:** `feat/phase2c-auto-trip`
+- **Implemented:**
+  - [rahbar_tracking_database.dart](file:///d:/Project-RahbAR-FYP/lib/data/local/rahbar_tracking_database.dart), [tracking_persistence_models.dart](file:///d:/Project-RahbAR-FYP/lib/domain/models/tracking_persistence_models.dart), [tracking_persistence_repository.dart](file:///d:/Project-RahbAR-FYP/lib/domain/repositories/tracking_persistence_repository.dart), & [sqlite_tracking_repository.dart](file:///d:/Project-RahbAR-FYP/lib/data/repositories/sqlite_tracking_repository.dart) — Added `is_auto_trip` & `is_sos_locked` on `trips` with idempotent SQLite `v4 -> v5` migration, `markTripSosLocked(tripId)`, and transactional `pruneExpiredAutoTrips(...)` preserving manual, active, and SOS-flagged trips.
+  - [telemetry_controller.dart](file:///d:/Project-RahbAR-FYP/lib/application/telemetry_controller.dart) — Added minimal hooks (`startSilentAutoTrip`, `endActiveAutoTrip`, `markActiveTripSosLocked`, `pruneExpiredAutoTrips`) and safe startup auto-trip pruning during reconciliation.
+  - [auto_trip_coordinator.dart](file:///d:/Project-RahbAR-FYP/lib/application/auto_trip_coordinator.dart) *(added)* & [main.dart](file:///d:/Project-RahbAR-FYP/lib/main.dart) — Added `AutoTripCoordinator` & `autoTripCoordinatorProvider` (eagerly initialized in `main.dart`) orchestrating passive detection, 5-min prompt flags, wait-timer scheduling, early-movement auto-resume, SOS locking, and retention cleanup.
+  - [auto_trip_coordinator_test.dart](file:///d:/Project-RahbAR-FYP/test/application/auto_trip_coordinator_test.dart) *(added)* — Targeted unit + real `sqflite_common_ffi` tests covering passive start, manual-trip precedence, stop prompt + wait timer + early-movement cancel, SOS lock, `v4 -> v5` migration, and transactional pruning.
+- **Verification:** `flutter analyze --no-pub` passed on all modified/added Dart files (`flutter test` pending PowerShell run).
+
 
 
 

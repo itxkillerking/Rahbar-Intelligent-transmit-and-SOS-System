@@ -96,6 +96,8 @@ class TripRecord {
   final String? destinationLabel;
   final int currentRouteVersion;
   final String? offlinePackageId;
+  final bool isAutoTrip;
+  final bool isSosLocked;
   final DateTime createdAtUtc;
   final DateTime updatedAtUtc;
 
@@ -113,6 +115,8 @@ class TripRecord {
     this.destinationLabel,
     this.currentRouteVersion = 0,
     this.offlinePackageId,
+    this.isAutoTrip = false,
+    this.isSosLocked = false,
     required this.createdAtUtc,
     required this.updatedAtUtc,
   });
@@ -132,6 +136,8 @@ class TripRecord {
       'destination_label': destinationLabel,
       'current_route_version': currentRouteVersion,
       'offline_package_id': offlinePackageId,
+      'is_auto_trip': isAutoTrip ? 1 : 0,
+      'is_sos_locked': isSosLocked ? 1 : 0,
       'created_at_utc': createdAtUtc.toUtc().toIso8601String(),
       'updated_at_utc': updatedAtUtc.toUtc().toIso8601String(),
     };
@@ -174,6 +180,8 @@ class TripRecord {
       destinationLabel: map['destination_label'] as String?,
       currentRouteVersion: (map['current_route_version'] as num?)?.toInt() ?? 0,
       offlinePackageId: map['offline_package_id'] as String?,
+      isAutoTrip: ((map['is_auto_trip'] as num?)?.toInt() ?? 0) == 1,
+      isSosLocked: ((map['is_sos_locked'] as num?)?.toInt() ?? 0) == 1,
       createdAtUtc: DateTime.parse(map['created_at_utc'] as String).toUtc(),
       updatedAtUtc: DateTime.parse(map['updated_at_utc'] as String).toUtc(),
     );

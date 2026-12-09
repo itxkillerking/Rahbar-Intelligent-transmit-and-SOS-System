@@ -7,6 +7,7 @@ import '../../domain/models/location_fix.dart';
 import '../../domain/models/place_label.dart';
 import '../../domain/models/tracking_persistence_models.dart';
 import '../../domain/repositories/tracking_persistence_repository.dart';
+import '../../domain/services/auto_trip_retention_policy.dart';
 import '../local/rahbar_tracking_database.dart';
 
 class SqliteTrackingRepository implements TrackingPersistenceRepository {
@@ -110,6 +111,8 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
           destinationLabel: trip.destinationLabel,
           currentRouteVersion: trip.currentRouteVersion,
           offlinePackageId: trip.offlinePackageId,
+          isAutoTrip: trip.isAutoTrip,
+          isSosLocked: trip.isSosLocked,
           createdAtUtc: trip.createdAtUtc,
           updatedAtUtc: nowUtc,
         );
@@ -141,6 +144,7 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
     double? destinationLat,
     double? destinationLng,
     String? destinationLabel,
+    bool isAutoTrip = false,
   }) async {
     final db = await _database.database;
     final nowUtc = DateTime.now().toUtc();
@@ -161,6 +165,8 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
       destinationLabel: destinationLabel,
       currentRouteVersion: 0,
       offlinePackageId: offlinePackageId,
+      isAutoTrip: isAutoTrip,
+      isSosLocked: false,
       createdAtUtc: nowUtc,
       updatedAtUtc: nowUtc,
     );
@@ -312,6 +318,8 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
         destinationLabel: existing.destinationLabel,
         currentRouteVersion: existing.currentRouteVersion,
         offlinePackageId: existing.offlinePackageId,
+        isAutoTrip: existing.isAutoTrip,
+        isSosLocked: existing.isSosLocked,
         createdAtUtc: existing.createdAtUtc,
         updatedAtUtc: nowUtc,
       );
@@ -496,6 +504,8 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
         destinationLabel: nextDestLabel,
         currentRouteVersion: nextVersion,
         offlinePackageId: existingTrip.offlinePackageId,
+        isAutoTrip: existingTrip.isAutoTrip,
+        isSosLocked: existingTrip.isSosLocked,
         createdAtUtc: existingTrip.createdAtUtc,
         updatedAtUtc: nowUtc,
       );
@@ -589,6 +599,8 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
         destinationLabel: null,
         currentRouteVersion: existingTrip.currentRouteVersion,
         offlinePackageId: existingTrip.offlinePackageId,
+        isAutoTrip: existingTrip.isAutoTrip,
+        isSosLocked: existingTrip.isSosLocked,
         createdAtUtc: existingTrip.createdAtUtc,
         updatedAtUtc: nowUtc,
       );
@@ -1260,5 +1272,111 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
       payload: payload,
       timestampUtc: timestampUtc,
     );
+  }
+
+  @override
+  Future<void> markTripSosLocked(String tripId) async {
+    final db = await _database.database;
+    final nowUtc = DateTime.now().toUtc().toIso8601String();
+    await db.update(
+      'trips',
+      <String, Object?>{
+        'is_sos_locked': 1,
+        'updated_at_utc': nowUtc,
+      },
+      where: 'trip_id = ?',
+      whereArgs: [tripId],
+    );
+  }
+
+  @override
+  Future<List<String>> pruneExpiredAutoTrips(
+    AutoTripRetentionPolicy policy,
+    DateTime nowLocal,
+  ) async {
+    final db = await _database.database;
+    final deletedIds = <String>[];
+
+    await db.transaction((txn) async {
+      final tripRows = await txn.query(
+        'trips',
+        columns: <String>[
+          'trip_id',
+          'status',
+          'started_at_utc',
+          'ended_at_utc',
+          'is_auto_trip',
+          'is_sos_locked',
+        ],
+      );
+      if (tripRows.isEmpty) return;
+
+      final sosEventRows = await txn.query(
+        'trip_events',
+        distinct: true,
+        columns: <String>['trip_id'],
+        where: 'event_type = ?',
+        whereArgs: const <Object?>['sos_activated'],
+      );
+      final sosEventTripIds = sosEventRows
+          .map((r) => r['trip_id']?.toString())
+          .whereType<String>()
+          .toSet();
+
+      final candidates = <AutoTripRetentionRecord>[];
+      for (final row in tripRows) {
+        final tripId = row['trip_id'] as String;
+        final status = row['status'] as String;
+        final startedStr = row['started_at_utc'] as String;
+        final endedStr = row['ended_at_utc'] as String?;
+        final isAutoTrip = ((row['is_auto_trip'] as num?)?.toInt() ?? 0) == 1;
+        final isSosLockedFlag =
+            ((row['is_sos_locked'] as num?)?.toInt() ?? 0) == 1;
+
+        candidates.add(
+          AutoTripRetentionRecord(
+            tripId: tripId,
+            isAutoTrip: isAutoTrip,
+            hasSosEvent: isSosLockedFlag || sosEventTripIds.contains(tripId),
+            isActive: status == 'active' || status == 'paused',
+            startedAtUtc: DateTime.parse(startedStr).toUtc(),
+            endedAtUtc:
+                endedStr != null ? DateTime.parse(endedStr).toUtc() : null,
+          ),
+        );
+      }
+
+      final expired = policy.selectExpiredTripIds(candidates, nowLocal);
+      for (final tripId in expired) {
+        await txn.delete(
+          'sync_outbox',
+          where: 'trip_id = ?',
+          whereArgs: [tripId],
+        );
+        await txn.delete(
+          'track_points',
+          where: 'trip_id = ?',
+          whereArgs: [tripId],
+        );
+        await txn.delete(
+          'trip_routes',
+          where: 'trip_id = ?',
+          whereArgs: [tripId],
+        );
+        await txn.delete(
+          'trip_events',
+          where: 'trip_id = ?',
+          whereArgs: [tripId],
+        );
+        await txn.delete(
+          'trips',
+          where: 'trip_id = ?',
+          whereArgs: [tripId],
+        );
+        deletedIds.add(tripId);
+      }
+    });
+
+    return List<String>.unmodifiable(deletedIds);
   }
 }

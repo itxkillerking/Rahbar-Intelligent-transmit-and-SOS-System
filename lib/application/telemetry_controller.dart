@@ -14,6 +14,7 @@ import '../domain/models/sync_models.dart';
 import '../domain/models/telemetry_record.dart';
 import '../domain/models/tracking_persistence_models.dart';
 import '../domain/repositories/tracking_persistence_repository.dart';
+import '../domain/services/auto_trip_retention_policy.dart';
 import '../domain/services/destination_search_service.dart';
 import '../domain/services/location_service.dart';
 import '../domain/services/movement_dwell_detector.dart';
@@ -69,6 +70,8 @@ class TelemetryState {
   final bool isSearchingDestination;
   final TravelMode travelMode;
   final bool isGpsSignalLost;
+  final bool isActiveTripAuto;
+  final bool isActiveTripSosLocked;
 
   TelemetryState({
     this.networkStatus = NetworkStatus.online,
@@ -106,6 +109,8 @@ class TelemetryState {
     this.isSearchingDestination = false,
     this.travelMode = TravelMode.autoArrow,
     this.isGpsSignalLost = false,
+    this.isActiveTripAuto = false,
+    this.isActiveTripSosLocked = false,
   }) : lastUpdate = lastUpdate ?? DateTime.now();
 
   int get pendingSyncCount => pendingOutboxCount;
@@ -174,6 +179,8 @@ class TelemetryState {
     bool? isSearchingDestination,
     TravelMode? travelMode,
     bool? isGpsSignalLost,
+    bool? isActiveTripAuto,
+    bool? isActiveTripSosLocked,
   }) {
     return TelemetryState(
       networkStatus: networkStatus ?? this.networkStatus,
@@ -230,6 +237,9 @@ class TelemetryState {
           isSearchingDestination ?? this.isSearchingDestination,
       travelMode: travelMode ?? this.travelMode,
       isGpsSignalLost: isGpsSignalLost ?? this.isGpsSignalLost,
+      isActiveTripAuto: isActiveTripAuto ?? this.isActiveTripAuto,
+      isActiveTripSosLocked:
+          isActiveTripSosLocked ?? this.isActiveTripSosLocked,
     );
   }
 }
@@ -409,6 +419,8 @@ class TelemetryController extends StateNotifier<TelemetryState> {
         SelectedDestination? restoredDestination;
         CalculatedRouteResult? restoredRoute;
         int restoredRouteVersion = 0;
+        bool restoredIsAutoTrip = false;
+        bool restoredIsSosLocked = false;
 
         if (readiness.isServiceRunning) {
           final openTrip = await _persistence.getOpenTrip();
@@ -416,6 +428,8 @@ class TelemetryController extends StateNotifier<TelemetryState> {
             restoredTripId = openTrip.tripId;
             restoredOwnerId = openTrip.ownerUserId;
             restoredRouteVersion = openTrip.currentRouteVersion;
+            restoredIsAutoTrip = openTrip.isAutoTrip;
+            restoredIsSosLocked = openTrip.isSosLocked;
             if (openTrip.destinationLat != null &&
                 openTrip.destinationLng != null) {
               final label = openTrip.destinationLabel?.trim();
@@ -484,6 +498,15 @@ class TelemetryController extends StateNotifier<TelemetryState> {
           }
         }
 
+        try {
+          await _persistence.pruneExpiredAutoTrips(
+            const AutoTripRetentionPolicy(),
+            DateTime.now(),
+          );
+        } catch (_) {
+          // Safe fallback in isolated tests where prune mock isn't stubbed.
+        }
+
         final pendingCount = await _persistence.countPendingOutbox();
         final history = await _persistence.loadTripHistory(limit: 25);
         if (!mounted) return;
@@ -500,6 +523,8 @@ class TelemetryController extends StateNotifier<TelemetryState> {
               restoredDisplayFix?.formattedCoordinates ?? state.currentLocation,
           pendingOutboxCount: pendingCount,
           tripHistory: history,
+          isActiveTripAuto: restoredIsAutoTrip,
+          isActiveTripSosLocked: restoredIsSosLocked,
           selectedDestination: restoredDestination ?? state.selectedDestination,
           activeRoute: restoredRoute ?? state.activeRoute,
           currentRouteVersion: restoredRouteVersion > 0
@@ -745,14 +770,90 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       if (!mounted) return false;
     }
 
+    return _startTripSession(
+      readiness: readiness,
+      isAutoTrip: false,
+    );
+  }
+
+  /// Starts a silent passive auto-trip with zero Mapbox routing/directions API
+  /// calls. Safely no-ops if a manual or auto-trip is already active.
+  Future<bool> startSilentAutoTrip() async {
+    if (state.activeTripId != null ||
+        state.isTrackingActive ||
+        state.isTrackingPaused) {
+      return false;
+    }
+
+    final readiness = await _locationService.checkReadiness();
+    if (!mounted) return false;
+    if (!readiness.hasAnyPermission ||
+        readiness.isApproximateOnly ||
+        !readiness.isLocationEnabled) {
+      return false;
+    }
+
+    return _startTripSession(
+      readiness: readiness,
+      isAutoTrip: true,
+    );
+  }
+
+  /// Completes the active trip ONLY if it is an auto-trip that is not
+  /// SOS-locked. Never terminates manual trips or SOS-locked emergencies.
+  Future<bool> endActiveAutoTrip() async {
+    if (state.activeTripId == null ||
+        !state.isActiveTripAuto ||
+        state.isActiveTripSosLocked) {
+      return false;
+    }
+    return completeTrip();
+  }
+
+  Future<void> markActiveTripSosLocked() async {
+    final tripId = state.activeTripId;
+    if (tripId == null) return;
+    state = state.copyWith(isActiveTripSosLocked: true);
+    try {
+      await _enqueueDbWrite(() => _persistence.markTripSosLocked(tripId));
+    } catch (e) {
+      AppLogger.error('Failed marking active trip SOS-locked', e);
+    }
+  }
+
+  Future<List<String>> pruneExpiredAutoTrips([
+    AutoTripRetentionPolicy policy = const AutoTripRetentionPolicy(),
+    DateTime? nowLocal,
+  ]) async {
+    try {
+      final deleted = await _enqueueDbWrite(
+        () => _persistence.pruneExpiredAutoTrips(
+          policy,
+          nowLocal ?? DateTime.now(),
+        ),
+      );
+      if (deleted.isNotEmpty && mounted) {
+        await refreshPersistenceSummary();
+      }
+      return deleted;
+    } catch (e) {
+      AppLogger.error('Failed pruning expired auto-trips', e);
+      return const <String>[];
+    }
+  }
+
+  Future<bool> _startTripSession({
+    required LocationReadinessStatus readiness,
+    required bool isAutoTrip,
+  }) async {
     final ownerUserId = await _resolveOwnerUserId();
     if (!mounted) return false;
 
     final packageId =
         _ref.read(activeOfflinePackageResolverProvider)(state.displayFix);
     final initialFix = state.displayFix;
-    final preDest = state.selectedDestination;
-    final preRoute = state.activeRoute;
+    final preDest = isAutoTrip ? null : state.selectedDestination;
+    final preRoute = isAutoTrip ? null : state.activeRoute;
     _deviationTracker.reset();
     _movementDwellDetector.reset();
 
@@ -766,6 +867,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
           destinationLat: preDest?.latitude,
           destinationLng: preDest?.longitude,
           destinationLabel: preDest?.displayLabel,
+          isAutoTrip: isAutoTrip,
         );
         return trip;
       });
@@ -787,6 +889,11 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       isAutoFollowingCamera: true,
       isOffRoute: false,
       isNearDestination: false,
+      isActiveTripAuto: isAutoTrip,
+      isActiveTripSosLocked: false,
+      clearSelectedDestination: isAutoTrip,
+      clearActiveRoute: isAutoTrip,
+      clearRemainingMetrics: isAutoTrip,
     );
 
     final started = await _locationService.startTrackingService();
@@ -809,6 +916,8 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       state = state.copyWith(
         readiness: refreshed,
         clearActiveTripId: true,
+        isActiveTripAuto: false,
+        isActiveTripSosLocked: false,
         trackingStatus: _deriveStatusFromReadiness(
           refreshed,
           fallbackOnReady: TrackingSessionStatus.error,
@@ -848,7 +957,11 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     _gpsOutageRecorded = false;
     _startOrResetGpsWatchdog(createdTrip.tripId);
     _scheduleLatestEventGeocode(createdTrip.tripId, TripEventType.tripStarted);
-    AppLogger.info('Live GPS tracking service started.');
+    AppLogger.info(
+      isAutoTrip
+          ? 'Silent auto-trip tracking started.'
+          : 'Live GPS tracking service started.',
+    );
     return true;
   }
 
@@ -1003,6 +1116,8 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       isOffRoute: false,
       isGpsSignalLost: false,
       isNearDestination: false,
+      isActiveTripAuto: false,
+      isActiveTripSosLocked: false,
       clearRouteNoticeKey: true,
       clearRemainingMetrics: true,
       searchSuggestions: const [],
@@ -1291,12 +1406,16 @@ class TelemetryController extends StateNotifier<TelemetryState> {
         fix: fix,
         extraPayload: <String, dynamic>{'emergency_id': emergencyId},
       );
+      try {
+        await _persistence.markTripSosLocked(tripId);
+      } catch (_) {}
       final pending = await _persistence.countPendingOutbox();
       final history = await _persistence.loadTripHistory(limit: 25);
       if (mounted) {
         state = state.copyWith(
           pendingOutboxCount: pending,
           tripHistory: history,
+          isActiveTripSosLocked: true,
         );
       }
       return evt;

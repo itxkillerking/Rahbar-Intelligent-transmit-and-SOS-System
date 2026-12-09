@@ -4,7 +4,7 @@ import 'package:sqflite/sqflite.dart';
 /// Instance-scoped SQLite database manager for RAHBAR trip history and outbox.
 class RahbarTrackingDatabase {
   static const String databaseFileName = 'rahbar_tracking_v1.db';
-  static const int databaseVersion = 4;
+  static const int databaseVersion = 5;
 
   final DatabaseFactory? _databaseFactoryOverride;
   final String? _databasePathOverride;
@@ -78,6 +78,8 @@ class RahbarTrackingDatabase {
         destination_label TEXT,
         current_route_version INTEGER NOT NULL DEFAULT 0,
         offline_package_id TEXT,
+        is_auto_trip INTEGER NOT NULL DEFAULT 0,
+        is_sos_locked INTEGER NOT NULL DEFAULT 0,
         created_at_utc TEXT NOT NULL,
         updated_at_utc TEXT NOT NULL
       )
@@ -212,6 +214,35 @@ class RahbarTrackingDatabase {
     }
     if (oldVersion < 4) {
       await _recreateTripEventsTable(db);
+    }
+    if (oldVersion < 5) {
+      await _addColumnIfMissing(
+        db,
+        table: 'trips',
+        column: 'is_auto_trip',
+        definition: 'INTEGER NOT NULL DEFAULT 0',
+      );
+      await _addColumnIfMissing(
+        db,
+        table: 'trips',
+        column: 'is_sos_locked',
+        definition: 'INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+  }
+
+  Future<void> _addColumnIfMissing(
+    Database db, {
+    required String table,
+    required String column,
+    required String definition,
+  }) async {
+    final columns = await db.rawQuery('PRAGMA table_info($table)');
+    final hasColumn = columns.any(
+      (row) => row['name']?.toString() == column,
+    );
+    if (!hasColumn) {
+      await db.execute('ALTER TABLE $table ADD COLUMN $column $definition');
     }
   }
 

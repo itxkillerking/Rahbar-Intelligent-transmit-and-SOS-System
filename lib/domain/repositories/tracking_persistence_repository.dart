@@ -1,6 +1,7 @@
 import '../models/location_fix.dart';
 import '../models/place_label.dart';
 import '../models/tracking_persistence_models.dart';
+import '../services/auto_trip_retention_policy.dart';
 
 abstract class TrackingPersistenceRepository {
   Future<int> countPendingOutbox();
@@ -32,6 +33,7 @@ abstract class TrackingPersistenceRepository {
     double? destinationLat,
     double? destinationLng,
     String? destinationLabel,
+    bool isAutoTrip = false,
   });
 
   Future<TrackPointRecord> appendTrackPoint({
@@ -116,4 +118,12 @@ abstract class TrackingPersistenceRepository {
     required Map<String, String> failedOutboxErrors,
     DateTime? nowUtc,
   });
+
+  // Batch 2C: Smart auto-trip SOS lock & 24h retention cleanup
+  Future<void> markTripSosLocked(String tripId);
+
+  Future<List<String>> pruneExpiredAutoTrips(
+    AutoTripRetentionPolicy policy,
+    DateTime nowLocal,
+  );
 }
