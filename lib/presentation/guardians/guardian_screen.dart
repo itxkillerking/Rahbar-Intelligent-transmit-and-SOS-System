@@ -8,6 +8,7 @@ import '../../core/theme/app_theme.dart';
 import '../../domain/models/guardian.dart';
 import '../shared/components/premium_header.dart';
 import '../shared/widgets/status_chip.dart';
+import 'guardian_live_viewer_screen.dart';
 
 class GuardianScreen extends ConsumerStatefulWidget {
   final void Function(GuardianLinkItem ward)? onOpenWardLiveMap;
@@ -514,8 +515,14 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
                     if (widget.onOpenWardLiveMap != null) {
                       widget.onOpenWardLiveMap!(ward);
                     } else {
-                      _showFeedback(
-                        AppStrings.get(isUrdu, 'live_viewer_coming_next'),
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => GuardianLiveViewerScreen(
+                            wardUserId: ward.requesterUserId,
+                            wardName: ward.counterpartName,
+                            relationship: ward.relationship,
+                          ),
+                        ),
                       );
                     }
                   },

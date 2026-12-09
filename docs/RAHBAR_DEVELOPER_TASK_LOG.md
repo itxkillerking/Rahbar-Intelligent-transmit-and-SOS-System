@@ -177,6 +177,19 @@
   - [guardian_screen_test.dart](file:///d:/Project-RahbAR-FYP/test/presentation/guardian_screen_test.dart) *(added)* — Widget test verifying Account ID, incoming request Accept, 2-step lookup preview before Send Request, and People I Protect tab switch.
 - **Verification:** `flutter analyze --no-pub` passed on modified/added Dart files (`flutter test` pending PowerShell run).
 
+---
+
+## Entry #15 — Phase 2 Batch 2A-2 / Task 3: Home Live Share Toggle & Guardian Live Map Viewer (`feat/phase2-guardian-tracking`)
+- **Branch:** `feat/phase2-guardian-tracking` | **Status:** Batch 2A Complete (Next: Batch 2B Offline SOS SMS Broadcast via Android `SmsManager`)
+- **Implemented:**
+  - [guardian_live_viewer_screen.dart](file:///d:/Project-RahbAR-FYP/lib/presentation/guardians/guardian_live_viewer_screen.dart) *(added)* — Read-only Mapbox live viewer with 8s polling (`Timer` disposed cleanly), manual Refresh + Recenter, `mapBuilder` testability hook, route polyline + destination pin + ward marker (`active`/`sos_override` only; redacted on `paused_by_user`/`no_active_trip`), top status pills, current area/ETA/distance card, Stops/Deviations/GPS Losses summary counters, and chronological event timeline.
+  - [guardian_screen.dart](file:///d:/Project-RahbAR-FYP/lib/presentation/guardians/guardian_screen.dart) — Wired **People I Protect** `"View Live Map"` button to open `GuardianLiveViewerScreen` with `ward.requesterUserId`.
+  - [home_screen.dart](file:///d:/Project-RahbAR-FYP/lib/presentation/home/home_screen.dart) — Replaced static prototype activity row with live **Live Tracking Share** `Switch` backed by `guardianControllerProvider` (with SOS override notice when emergency is active) and wired **Live Tracking** action card to `appShellIndexProvider = 1`.
+  - [locale_controller.dart](file:///d:/Project-RahbAR-FYP/lib/application/locale_controller.dart) — Added EN/UR strings for Home Live Tracking Share toggle, SOS override notice, and Guardian Live Viewer UI + event titles.
+  - [guardian_live_viewer_screen_test.dart](file:///d:/Project-RahbAR-FYP/test/presentation/guardian_live_viewer_screen_test.dart) & [home_live_share_test.dart](file:///d:/Project-RahbAR-FYP/test/presentation/home_live_share_test.dart) *(added)* — Widget tests covering all 4 Live Viewer states (`active`, `sos_override`, `paused_by_user`, `no_active_trip`) plus Home Live Share toggle & SOS override notice (fixed bounded `pump` for SOS animation and stubbed `resetStaleUploadingOutbox()` in `home_live_share_test.dart` for clean Batch 2A green verification).
+- **Verification:** `flutter analyze --no-pub` passed (`No issues found!`) and targeted Batch 2A Flutter tests ready for PowerShell verification.
+
+
 
 
 

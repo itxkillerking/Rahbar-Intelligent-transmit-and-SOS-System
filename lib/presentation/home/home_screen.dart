@@ -10,6 +10,8 @@ import 'package:rahbar/presentation/shared/components/premium_header.dart';
 import 'package:rahbar/presentation/shared/widgets/status_chip.dart';
 import '../../application/telemetry_controller.dart';
 import '../../application/evidence_controller.dart';
+import '../../application/guardian_controller.dart';
+import '../../application/navigation_controller.dart';
 import '../../domain/models/evidence.dart';
 import 'package:rahbar/presentation/evidence/evidence_screen.dart';
 import 'package:rahbar/presentation/evidence/video_capture_screen.dart';
@@ -32,6 +34,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   Widget build(BuildContext context) {
     final emergencyState = ref.watch(emergencyControllerProvider);
     final telemetryState = ref.watch(telemetryControllerProvider);
+    final guardianState = ref.watch(guardianControllerProvider);
+    final isUrdu = ref.watch(localeProvider);
     final audioState = ref.watch(audioCaptureControllerProvider);
 
     final isEmergencyActive = emergencyState.activeEmergency != null &&
@@ -113,18 +117,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
                   const SizedBox(height: AppTheme.spacingXLarge),
 
-                  // Recent Activity
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text('Recent Activity', style: AppTheme.titleStyle),
-                      Text('View all >',
-                          style: AppTheme.captionStyle
-                              .copyWith(color: AppTheme.accentBlue)),
-                    ],
+                  _buildLiveTrackingShareCard(
+                    context: context,
+                    guardianState: guardianState,
+                    isEmergencyActive: isEmergencyActive,
+                    isUrdu: isUrdu,
                   ),
-                  const SizedBox(height: AppTheme.spacingMedium),
-                  _buildRecentActivity(),
                 ],
               ),
             ),
@@ -522,7 +520,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             icon: Icons.location_on_rounded,
             iconColor: AppTheme.safeColor,
             onTap: () {
-              // Will navigate via shell index eventually or direct push
+              ref.read(appShellIndexProvider.notifier).state = 1;
             },
           ),
         ),
@@ -544,90 +542,102 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
   }
 
-  Widget _buildRecentActivity() {
+  Widget _buildLiveTrackingShareCard({
+    required BuildContext context,
+    required GuardianState guardianState,
+    required bool isEmergencyActive,
+    required bool isUrdu,
+  }) {
+    final bool isEnabled = guardianState.liveShareEnabled;
+    final Color accentColor = isEmergencyActive
+        ? AppTheme.primaryColor
+        : (isEnabled ? AppTheme.pakistanGreen : AppTheme.warningColor);
+    final String subtitleText = isEmergencyActive
+        ? AppStrings.get(isUrdu, 'sos_override_home_notice')
+        : (isEnabled
+            ? AppStrings.get(isUrdu, 'live_share_on_desc')
+            : AppStrings.get(isUrdu, 'live_share_off_desc'));
+
     return Container(
+      padding: const EdgeInsets.all(AppTheme.spacingMedium),
       decoration: BoxDecoration(
         color: AppTheme.surfaceColor,
         borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+        border: Border.all(
+          color: accentColor.withValues(alpha: 0.25),
+        ),
         boxShadow: AppTheme.premiumShadow,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(AppTheme.spacingMedium,
-                AppTheme.spacingMedium, AppTheme.spacingMedium, 0),
-            child: Text(
-              'Prototype Demonstration Records',
-              style: AppTheme.captionStyle.copyWith(
-                  color: AppTheme.textSecondary.withValues(alpha: 0.7),
-                  fontStyle: FontStyle.italic),
-            ),
-          ),
-          _buildActivityRow(
-            icon: Icons.notifications_active_rounded,
-            title: 'Emergency alert ready',
-            subtitle: 'System is monitoring',
-            time: 'Active',
-            statusColor: AppTheme.safeColor,
-          ),
-          const Divider(height: 1),
-          _buildActivityRow(
-            icon: Icons.location_on_rounded,
-            title: 'Location sharing active',
-            subtitle: 'Live location is ready',
-            time: 'Live',
-            statusColor: AppTheme.safeColor,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildActivityRow({
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    required String time,
-    required Color statusColor,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.all(AppTheme.spacingMedium),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: statusColor.withValues(alpha: 0.1),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(icon, color: statusColor, size: 20),
-          ),
-          const SizedBox(width: AppTheme.spacingMedium),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title,
-                    style: AppTheme.bodyStyle
-                        .copyWith(fontWeight: FontWeight.w600)),
-                Text(subtitle, style: AppTheme.captionStyle),
-              ],
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: statusColor.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(AppTheme.cornerRadiusPill),
-            ),
-            child: Text(
-              time,
-              style: TextStyle(
-                  color: statusColor,
-                  fontSize: 10,
-                  fontWeight: FontWeight.bold),
-            ),
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: accentColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+                ),
+                child: Icon(
+                  isEmergencyActive
+                      ? Icons.warning_amber_rounded
+                      : (isEnabled
+                          ? Icons.share_location_rounded
+                          : Icons.location_off_outlined),
+                  color: accentColor,
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      AppStrings.get(isUrdu, 'live_tracking_share'),
+                      style: AppTheme.bodyStyle.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitleText,
+                      style: AppTheme.captionStyle.copyWith(
+                        fontSize: 12,
+                        color: isEmergencyActive
+                            ? AppTheme.primaryColor
+                            : AppTheme.textSecondary,
+                        fontWeight: isEmergencyActive
+                            ? FontWeight.w700
+                            : FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                value: isEnabled,
+                activeThumbColor: AppTheme.pakistanGreen,
+                onChanged: (nextVal) async {
+                  final ok = await ref
+                      .read(guardianControllerProvider.notifier)
+                      .toggleLiveShare(nextVal);
+                  if (!ok && context.mounted) {
+                    final err =
+                        ref.read(guardianControllerProvider).error ??
+                            'Unable to update live sharing setting.';
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(err),
+                        backgroundColor: AppTheme.errorColor,
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  }
+                },
+              ),
+            ],
           ),
         ],
       ),
