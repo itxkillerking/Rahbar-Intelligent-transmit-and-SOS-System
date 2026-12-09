@@ -1,342 +1,1057 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../application/guardian_controller.dart';
+import '../../application/locale_controller.dart';
+import '../../core/theme/app_theme.dart';
 import '../../domain/models/guardian.dart';
-import 'package:rahbar/core/theme/app_theme.dart';
-import 'package:rahbar/presentation/shared/components/premium_header.dart';
-import 'package:rahbar/presentation/shared/widgets/status_chip.dart';
+import '../shared/components/premium_header.dart';
+import '../shared/widgets/status_chip.dart';
 
-class GuardianScreen extends ConsumerWidget {
-  const GuardianScreen({super.key});
+class GuardianScreen extends ConsumerStatefulWidget {
+  final void Function(GuardianLinkItem ward)? onOpenWardLiveMap;
+
+  const GuardianScreen({
+    super.key,
+    this.onOpenWardLiveMap,
+  });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<GuardianScreen> createState() => _GuardianScreenState();
+}
+
+class _GuardianScreenState extends ConsumerState<GuardianScreen> {
+  static const int _maxConnections = 5;
+  int _selectedTabIndex = 0;
+
+  void _showFeedback(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: isError ? AppTheme.errorColor : AppTheme.pakistanGreen,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _copyAccountId(String accountId, bool isUrdu) async {
+    if (accountId.trim().isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: accountId));
+    _showFeedback(AppStrings.get(isUrdu, 'id_copied_notice'));
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final guardianState = ref.watch(guardianControllerProvider);
+    final isUrdu = ref.watch(localeProvider);
+    final notifier = ref.read(guardianControllerProvider.notifier);
     final bottomPadding = MediaQuery.of(context).padding.bottom + 100.0;
 
     return Scaffold(
       backgroundColor: AppTheme.backgroundColor,
-      body: guardianState.isLoading && guardianState.guardians.isEmpty
-          ? const Center(child: CircularProgressIndicator())
-          : SingleChildScrollView(
-              padding: EdgeInsets.only(bottom: bottomPadding),
-              physics: const BouncingScrollPhysics(),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  PremiumHeader(
-                    title: 'Family Safety',
-                    subtitle: 'Your trusted safety network',
-                    showProfileMenu: true,
-                    trailing: const StatusChip(
-                      label: 'Safety Network Ready',
-                      type: StatusChipType.safe,
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: AppTheme.spacingMedium),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const SizedBox(height: AppTheme.spacingLarge),
-                        _buildSummaryCard(guardianState.guardians.length),
-                        const SizedBox(height: AppTheme.spacingXLarge),
-
-                        const Text('Primary Guardian', style: AppTheme.titleStyle),
-                        const SizedBox(height: AppTheme.spacingMedium),
-                        _buildPrimaryGuardian(guardianState.guardians),
-                        
-                        const SizedBox(height: AppTheme.spacingXLarge),
-                        
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Text('Your Guardians', style: AppTheme.titleStyle),
-                            _buildAddGuardianSmallAction(context, ref),
-                          ],
-                        ),
-                        const SizedBox(height: AppTheme.spacingMedium),
-                        _buildGuardianNetwork(context, guardianState.guardians),
-                        
-                        const SizedBox(height: AppTheme.spacingXLarge),
-
-                        const Text('Safety Sharing', style: AppTheme.titleStyle),
-                        const SizedBox(height: AppTheme.spacingMedium),
-                        _buildSafetySharing(guardianState.guardians.length),
-                        const SizedBox(height: AppTheme.spacingXLarge),
-                      ],
-                    ),
-                  ),
-                ],
+      body: RefreshIndicator(
+        onRefresh: notifier.loadOverview,
+        color: AppTheme.pakistanGreen,
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(
+            parent: BouncingScrollPhysics(),
+          ),
+          padding: EdgeInsets.only(bottom: bottomPadding),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              PremiumHeader(
+                title: AppStrings.get(isUrdu, 'family_safety_title'),
+                subtitle: AppStrings.get(isUrdu, 'family_safety_subtitle'),
+                showProfileMenu: true,
+                trailing: StatusChip(
+                  label:
+                      '${guardianState.myGuardians.where((g) => g.isAccepted).length} ${AppStrings.get(isUrdu, 'status_accepted')}',
+                  type: StatusChipType.safe,
+                ),
               ),
-            ),
-    );
-  }
-
-  Widget _buildSummaryCard(int count) {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppTheme.surfaceColor,
-        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
-        boxShadow: AppTheme.premiumShadow,
-      ),
-      padding: const EdgeInsets.all(AppTheme.spacingLarge),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
-          _buildSummaryStat('$count', 'Connected'),
-          Container(height: 40, width: 1, color: AppTheme.textSecondary.withValues(alpha: 0.2)),
-          _buildSummaryStat('Available', 'Primary'),
-          Container(height: 40, width: 1, color: AppTheme.textSecondary.withValues(alpha: 0.2)),
-          _buildSummaryStat('Ready', 'Support'),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSummaryStat(String value, String label) {
-    return Column(
-      children: [
-        Text(value, style: AppTheme.headingStyle.copyWith(color: AppTheme.primaryColor)),
-        const SizedBox(height: 2),
-        Text(label, style: AppTheme.captionStyle),
-      ],
-    );
-  }
-
-  Widget _buildPrimaryGuardian(List<Guardian> guardians) {
-    final primary = guardians.where((g) => g.isPrimary).firstOrNull;
-
-    if (primary == null) {
-      return Container(
-        padding: const EdgeInsets.all(AppTheme.spacingLarge),
-        decoration: BoxDecoration(
-          color: AppTheme.surfaceColor,
-          borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
-          border: Border.all(color: AppTheme.textSecondary.withValues(alpha: 0.2)),
-          boxShadow: AppTheme.premiumShadow,
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppTheme.spacingMedium,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SizedBox(height: AppTheme.spacingMedium),
+                    _buildAccountIdCard(guardianState, isUrdu),
+                    if (guardianState.error != null) ...[
+                      const SizedBox(height: AppTheme.spacingSmall),
+                      _buildErrorBanner(guardianState.error!, isUrdu, notifier),
+                    ],
+                    const SizedBox(height: AppTheme.spacingMedium),
+                    _buildTabSwitcher(guardianState, isUrdu),
+                    const SizedBox(height: AppTheme.spacingLarge),
+                    if (guardianState.isLoading && guardianState.overview == null)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 48),
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    else if (_selectedTabIndex == 0)
+                      _buildMySafetyNetworkTab(guardianState, isUrdu, notifier)
+                    else
+                      _buildPeopleIProtectTab(guardianState, isUrdu),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
-        child: Text(
-          'No primary guardian set.',
-          style: AppTheme.bodyStyle.copyWith(color: AppTheme.textSecondary),
-          textAlign: TextAlign.center,
-        ),
-      );
-    }
+      ),
+    );
+  }
+
+  Widget _buildAccountIdCard(GuardianState state, bool isUrdu) {
+    final accountId =
+        state.myAccountNumber.isNotEmpty ? state.myAccountNumber : '—';
 
     return Container(
       padding: const EdgeInsets.all(AppTheme.spacingMedium),
       decoration: BoxDecoration(
         color: AppTheme.surfaceColor,
         borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
-        border: Border.all(color: AppTheme.primaryColor.withValues(alpha: 0.3), width: 1.5),
-        boxShadow: [
-          BoxShadow(
-            color: AppTheme.primaryColor.withValues(alpha: 0.05),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          )
+        border: Border.all(
+          color: AppTheme.pakistanGreen.withValues(alpha: 0.22),
+        ),
+        boxShadow: AppTheme.premiumShadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppTheme.lightGreenSurface,
+                  borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+                ),
+                child: const Icon(
+                  Icons.verified_user_outlined,
+                  color: AppTheme.pakistanGreen,
+                  size: 22,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      AppStrings.get(isUrdu, 'my_rahbar_id'),
+                      style: AppTheme.captionStyle.copyWith(fontSize: 12),
+                    ),
+                    const SizedBox(height: 2),
+                    SelectableText(
+                      accountId,
+                      style: AppTheme.titleStyle.copyWith(
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.8,
+                        color: AppTheme.pakistanGreen,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: state.myAccountNumber.isEmpty
+                    ? null
+                    : () => _copyAccountId(state.myAccountNumber, isUrdu),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.pakistanGreen,
+                  side: BorderSide(
+                    color: AppTheme.pakistanGreen.withValues(alpha: 0.35),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                ),
+                icon: const Icon(Icons.copy_rounded, size: 15),
+                label: Text(
+                  AppStrings.get(isUrdu, 'copy_id'),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Icon(
+                Icons.lock_outline_rounded,
+                size: 14,
+                color: AppTheme.textSecondary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  AppStrings.get(isUrdu, 'guardian_privacy_note'),
+                  style: AppTheme.captionStyle.copyWith(fontSize: 11.5),
+                ),
+              ),
+            ],
+          ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildErrorBanner(
+    String message,
+    bool isUrdu,
+    GuardianController notifier,
+  ) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppTheme.errorColor.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+        border: Border.all(
+          color: AppTheme.errorColor.withValues(alpha: 0.25),
+        ),
       ),
       child: Row(
         children: [
-          CircleAvatar(
-            radius: 28,
-            backgroundColor: AppTheme.primaryColor.withValues(alpha: 0.1),
+          const Icon(
+            Icons.error_outline_rounded,
+            size: 18,
+            color: AppTheme.errorColor,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
             child: Text(
-              primary.name.isNotEmpty ? primary.name[0].toUpperCase() : '?',
-              style: const TextStyle(color: AppTheme.primaryColor, fontWeight: FontWeight.bold, fontSize: 24),
+              message,
+              style: AppTheme.captionStyle.copyWith(
+                color: AppTheme.textPrimary,
+                fontSize: 12,
+              ),
             ),
           ),
-          const SizedBox(width: AppTheme.spacingMedium),
+          TextButton(
+            onPressed: notifier.loadOverview,
+            child: Text(
+              AppStrings.get(isUrdu, 'retry_load'),
+              style: const TextStyle(
+                color: AppTheme.pakistanGreen,
+                fontWeight: FontWeight.w700,
+                fontSize: 12,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTabSwitcher(GuardianState state, bool isUrdu) {
+    final networkCount =
+        state.myGuardians.length + state.incomingRequests.length;
+    final wardsCount = state.watchedWards.length;
+
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: AppTheme.surfaceColor,
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusPill),
+        border: Border.all(
+          color: AppTheme.textSecondary.withValues(alpha: 0.16),
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _buildTabButton(
+              index: 0,
+              label: AppStrings.get(isUrdu, 'my_safety_network_tab'),
+              badgeCount: networkCount > 0 ? networkCount : null,
+            ),
+          ),
+          Expanded(
+            child: _buildTabButton(
+              index: 1,
+              label: AppStrings.get(isUrdu, 'people_i_protect_tab'),
+              badgeCount: wardsCount > 0 ? wardsCount : null,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTabButton({
+    required int index,
+    required String label,
+    int? badgeCount,
+  }) {
+    final isSelected = _selectedTabIndex == index;
+    return GestureDetector(
+      onTap: () => setState(() => _selectedTabIndex = index),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
+        decoration: BoxDecoration(
+          color: isSelected ? AppTheme.pakistanGreen : Colors.transparent,
+          borderRadius: BorderRadius.circular(AppTheme.cornerRadiusPill),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: isSelected ? Colors.white : AppTheme.textSecondary,
+                ),
+              ),
+            ),
+            if (badgeCount != null) ...[
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  color: isSelected
+                      ? Colors.white.withValues(alpha: 0.22)
+                      : AppTheme.lightGreenSurface,
+                  borderRadius: BorderRadius.circular(AppTheme.cornerRadiusPill),
+                ),
+                child: Text(
+                  '$badgeCount',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: isSelected ? Colors.white : AppTheme.pakistanGreen,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMySafetyNetworkTab(
+    GuardianState state,
+    bool isUrdu,
+    GuardianController notifier,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (state.incomingRequests.isNotEmpty) ...[
+          _buildSectionHeader(
+            title: AppStrings.get(isUrdu, 'incoming_requests'),
+            badgeCount: state.incomingRequests.length,
+          ),
+          const SizedBox(height: AppTheme.spacingSmall),
+          for (final req in state.incomingRequests) ...[
+            _buildIncomingRequestCard(req, isUrdu, notifier, state.isSubmitting),
+            const SizedBox(height: AppTheme.spacingSmall),
+          ],
+          const SizedBox(height: AppTheme.spacingMedium),
+        ],
+        _buildSectionHeader(
+          title: AppStrings.get(isUrdu, 'my_rahbar_guardians'),
+          action: TextButton.icon(
+            onPressed: state.isSubmitting
+                ? null
+                : () {
+                    if (state.myGuardians.length >= _maxConnections) {
+                      _showFeedback(
+                        AppStrings.get(isUrdu, 'max_guardians_reached'),
+                        isError: true,
+                      );
+                      return;
+                    }
+                    _showAddGuardianBottomSheet(isUrdu);
+                  },
+            icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
+            label: Text(
+              AppStrings.get(isUrdu, 'add_guardian'),
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+            ),
+            style: TextButton.styleFrom(
+              foregroundColor: AppTheme.pakistanGreen,
+            ),
+          ),
+        ),
+        const SizedBox(height: AppTheme.spacingSmall),
+        if (state.myGuardians.isEmpty)
+          _buildEmptyCard(
+            icon: Icons.shield_outlined,
+            message: AppStrings.get(isUrdu, 'no_guardians_empty'),
+          )
+        else
+          for (final guardian in state.myGuardians) ...[
+            _buildGuardianLinkCard(guardian, isUrdu, notifier),
+            const SizedBox(height: AppTheme.spacingSmall),
+          ],
+        const SizedBox(height: AppTheme.spacingLarge),
+        _buildSectionHeader(
+          title: AppStrings.get(isUrdu, 'non_rahbar_contacts_title'),
+          subtitle: AppStrings.get(isUrdu, 'non_rahbar_sms_note'),
+          action: TextButton.icon(
+            onPressed: state.isSubmitting
+                ? null
+                : () {
+                    if (state.emergencyContacts.length >= _maxConnections) {
+                      _showFeedback(
+                        AppStrings.get(isUrdu, 'max_contacts_reached'),
+                        isError: true,
+                      );
+                      return;
+                    }
+                    _showAddContactDialog(isUrdu, notifier);
+                  },
+            icon: const Icon(Icons.sms_outlined, size: 17),
+            label: Text(
+              AppStrings.get(isUrdu, 'add_contact'),
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+            ),
+            style: TextButton.styleFrom(
+              foregroundColor: AppTheme.pakistanGreen,
+            ),
+          ),
+        ),
+        const SizedBox(height: AppTheme.spacingSmall),
+        if (state.emergencyContacts.isEmpty)
+          _buildEmptyCard(
+            icon: Icons.contact_phone_outlined,
+            message: AppStrings.get(isUrdu, 'no_contacts_empty'),
+          )
+        else
+          for (final contact in state.emergencyContacts) ...[
+            _buildEmergencyContactCard(contact, isUrdu, notifier),
+            const SizedBox(height: AppTheme.spacingSmall),
+          ],
+      ],
+    );
+  }
+
+  Widget _buildPeopleIProtectTab(GuardianState state, bool isUrdu) {
+    if (state.watchedWards.isEmpty) {
+      return _buildEmptyCard(
+        icon: Icons.visibility_outlined,
+        message: AppStrings.get(isUrdu, 'no_wards_empty'),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final ward in state.watchedWards) ...[
+          Container(
+            padding: const EdgeInsets.all(AppTheme.spacingMedium),
+            decoration: BoxDecoration(
+              color: AppTheme.surfaceColor,
+              borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+              border: Border.all(
+                color: AppTheme.pakistanGreen.withValues(alpha: 0.18),
+              ),
+              boxShadow: AppTheme.premiumShadow,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 22,
+                      backgroundColor: AppTheme.lightGreenSurface,
+                      child: Text(
+                        ward.counterpartName.isNotEmpty
+                            ? ward.counterpartName[0].toUpperCase()
+                            : '?',
+                        style: const TextStyle(
+                          color: AppTheme.pakistanGreen,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            ward.counterpartName,
+                            style: AppTheme.bodyStyle.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${ward.counterpartAccountNumber} • ${ward.relationship}',
+                            style: AppTheme.captionStyle.copyWith(fontSize: 12),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                ElevatedButton.icon(
+                  onPressed: () {
+                    if (widget.onOpenWardLiveMap != null) {
+                      widget.onOpenWardLiveMap!(ward);
+                    } else {
+                      _showFeedback(
+                        AppStrings.get(isUrdu, 'live_viewer_coming_next'),
+                      );
+                    }
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppTheme.pakistanGreen,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+                    ),
+                  ),
+                  icon: const Icon(Icons.map_outlined, size: 18),
+                  label: Text(
+                    AppStrings.get(isUrdu, 'view_live_map'),
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppTheme.spacingSmall),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildSectionHeader({
+    required String title,
+    String? subtitle,
+    int? badgeCount,
+    Widget? action,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      title,
+                      style: AppTheme.titleStyle.copyWith(fontSize: 16.5),
+                    ),
+                  ),
+                  if (badgeCount != null) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppTheme.warningColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(
+                          AppTheme.cornerRadiusPill,
+                        ),
+                      ),
+                      child: Text(
+                        '$badgeCount',
+                        style: const TextStyle(
+                          color: AppTheme.warningColor,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (subtitle != null) ...[
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: AppTheme.captionStyle.copyWith(fontSize: 11.5),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (action != null) action,
+      ],
+    );
+  }
+
+  Widget _buildIncomingRequestCard(
+    GuardianLinkItem req,
+    bool isUrdu,
+    GuardianController notifier,
+    bool isSubmitting,
+  ) {
+    return Container(
+      padding: const EdgeInsets.all(AppTheme.spacingMedium),
+      decoration: BoxDecoration(
+        color: AppTheme.surfaceColor,
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+        border: Border.all(
+          color: AppTheme.warningColor.withValues(alpha: 0.35),
+        ),
+        boxShadow: AppTheme.premiumShadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              CircleAvatar(
+                radius: 20,
+                backgroundColor: AppTheme.warningColor.withValues(alpha: 0.12),
+                child: Text(
+                  req.counterpartName.isNotEmpty
+                      ? req.counterpartName[0].toUpperCase()
+                      : '?',
+                  style: const TextStyle(
+                    color: AppTheme.warningColor,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      req.counterpartName,
+                      style: AppTheme.bodyStyle.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${req.counterpartAccountNumber} • ${req.relationship}',
+                      style: AppTheme.captionStyle.copyWith(fontSize: 12),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: isSubmitting
+                      ? null
+                      : () => notifier.respondToRequest(
+                            linkId: req.id,
+                            action: 'reject',
+                          ),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppTheme.textSecondary,
+                    side: BorderSide(
+                      color: AppTheme.textSecondary.withValues(alpha: 0.3),
+                    ),
+                  ),
+                  child: Text(AppStrings.get(isUrdu, 'reject')),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: ElevatedButton(
+                  onPressed: isSubmitting
+                      ? null
+                      : () => notifier.respondToRequest(
+                            linkId: req.id,
+                            action: 'accept',
+                          ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppTheme.pakistanGreen,
+                    foregroundColor: Colors.white,
+                  ),
+                  child: Text(AppStrings.get(isUrdu, 'accept')),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGuardianLinkCard(
+    GuardianLinkItem guardian,
+    bool isUrdu,
+    GuardianController notifier,
+  ) {
+    final badgeColor =
+        guardian.isAccepted ? AppTheme.safeColor : AppTheme.warningColor;
+    final badgeLabel = AppStrings.get(
+      isUrdu,
+      guardian.isAccepted ? 'status_accepted' : 'status_pending',
+    );
+
+    return Container(
+      padding: const EdgeInsets.all(AppTheme.spacingMedium),
+      decoration: BoxDecoration(
+        color: AppTheme.surfaceColor,
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+        border: Border.all(
+          color: guardian.isPrimary
+              ? AppTheme.pakistanGreen.withValues(alpha: 0.3)
+              : AppTheme.textSecondary.withValues(alpha: 0.12),
+        ),
+        boxShadow: AppTheme.premiumShadow,
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          CircleAvatar(
+            radius: 21,
+            backgroundColor: AppTheme.lightGreenSurface,
+            child: Text(
+              guardian.counterpartName.isNotEmpty
+                  ? guardian.counterpartName[0].toUpperCase()
+                  : '?',
+              style: const TextStyle(
+                color: AppTheme.pakistanGreen,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        guardian.counterpartName,
+                        style: AppTheme.bodyStyle.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (guardian.isPrimary) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.lightGreenSurface,
+                          borderRadius: BorderRadius.circular(
+                            AppTheme.cornerRadiusPill,
+                          ),
+                        ),
+                        child: Text(
+                          AppStrings.get(isUrdu, 'primary_badge'),
+                          style: const TextStyle(
+                            color: AppTheme.pakistanGreen,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${guardian.counterpartAccountNumber} • ${guardian.relationship} • ${guardian.maskedPhone}',
+                  style: AppTheme.captionStyle.copyWith(fontSize: 11.5),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: badgeColor.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(
+                      AppTheme.cornerRadiusPill,
+                    ),
+                  ),
+                  child: Text(
+                    badgeLabel,
+                    style: TextStyle(
+                      color: badgeColor,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: AppStrings.get(isUrdu, 'remove_revoke'),
+            icon: const Icon(
+              Icons.delete_outline_rounded,
+              color: AppTheme.textSecondary,
+              size: 20,
+            ),
+            onPressed: () => _confirmRevokeGuardian(
+              guardian,
+              isUrdu,
+              notifier,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmergencyContactCard(
+    NonRahbarEmergencyContact contact,
+    bool isUrdu,
+    GuardianController notifier,
+  ) {
+    return Container(
+      padding: const EdgeInsets.all(AppTheme.spacingMedium),
+      decoration: BoxDecoration(
+        color: AppTheme.surfaceColor,
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+        border: Border.all(
+          color: AppTheme.textSecondary.withValues(alpha: 0.12),
+        ),
+        boxShadow: AppTheme.premiumShadow,
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: AppTheme.accentBlue.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+            ),
+            child: const Icon(
+              Icons.sms_outlined,
+              color: AppTheme.accentBlue,
+              size: 20,
+            ),
+          ),
+          const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  primary.name,
-                  style: AppTheme.titleStyle,
+                  contact.name,
+                  style: AppTheme.bodyStyle.copyWith(fontWeight: FontWeight.w700),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  primary.relationship,
-                  style: AppTheme.captionStyle,
+                  '${contact.relationship} • ${contact.phoneNumber}',
+                  style: AppTheme.captionStyle.copyWith(fontSize: 12),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
           ),
-          const SizedBox(width: AppTheme.spacingSmall),
-          _buildVerificationBadge(primary.isVerified),
+          IconButton(
+            tooltip: AppStrings.get(isUrdu, 'delete'),
+            icon: const Icon(
+              Icons.delete_outline_rounded,
+              color: AppTheme.textSecondary,
+              size: 20,
+            ),
+            onPressed: () => _confirmDeleteContact(contact, isUrdu, notifier),
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildAddGuardianSmallAction(BuildContext context, WidgetRef ref) {
-    return GestureDetector(
-      onTap: () => _showAddGuardianDialog(context, ref),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: AppTheme.accentBlue.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(AppTheme.cornerRadiusPill),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.add_rounded, color: AppTheme.accentBlue, size: 16),
-            const SizedBox(width: 4),
-            Text('Add', style: TextStyle(color: AppTheme.accentBlue, fontSize: 12, fontWeight: FontWeight.bold)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildGuardianNetwork(BuildContext context, List<Guardian> guardians) {
-    final others = guardians.where((g) => !g.isPrimary).toList();
-
-    if (others.isEmpty) {
-      return Container(
-        padding: const EdgeInsets.all(AppTheme.spacingLarge),
-        decoration: BoxDecoration(
-          color: AppTheme.surfaceColor,
-          borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
-          border: Border.all(color: AppTheme.textSecondary.withValues(alpha: 0.2)),
-        ),
-        child: Column(
-          children: [
-            Icon(Icons.people_outline_rounded, size: 48, color: AppTheme.textSecondary.withValues(alpha: 0.5)),
-            const SizedBox(height: AppTheme.spacingMedium),
-            Text(
-              'Build your safety network by adding a trusted guardian.',
-              style: AppTheme.bodyStyle.copyWith(color: AppTheme.textSecondary),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      );
-    }
-
-    return ListView.separated(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: others.length,
-      separatorBuilder: (context, index) => const SizedBox(height: AppTheme.spacingSmall),
-      itemBuilder: (context, index) {
-        final g = others[index];
-        return Container(
-          padding: const EdgeInsets.all(AppTheme.spacingMedium),
-          decoration: BoxDecoration(
-            color: AppTheme.surfaceColor,
-            borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
-            boxShadow: AppTheme.premiumShadow,
-          ),
-          child: Row(
-            children: [
-              CircleAvatar(
-                radius: 22,
-                backgroundColor: AppTheme.secondaryColor.withValues(alpha: 0.1),
-                child: Text(
-                  g.name.isNotEmpty ? g.name[0].toUpperCase() : '?',
-                  style: const TextStyle(color: AppTheme.secondaryColor, fontWeight: FontWeight.bold),
-                ),
-              ),
-              const SizedBox(width: AppTheme.spacingMedium),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      g.name,
-                      style: AppTheme.bodyStyle.copyWith(fontWeight: FontWeight.w600),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    Text(
-                      g.relationship,
-                      style: AppTheme.captionStyle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: AppTheme.spacingSmall),
-              _buildVerificationBadge(g.isVerified),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildVerificationBadge(bool isVerified) {
-    if (!isVerified) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
-          color: AppTheme.warningColor.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(AppTheme.cornerRadiusPill),
-          border: Border.all(color: AppTheme.warningColor.withValues(alpha: 0.3)),
-        ),
-        child: const Text('PENDING', style: TextStyle(color: AppTheme.warningColor, fontSize: 10, fontWeight: FontWeight.bold)),
-      );
-    }
+  Widget _buildEmptyCard({
+    required IconData icon,
+    required String message,
+  }) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      padding: const EdgeInsets.all(AppTheme.spacingLarge),
       decoration: BoxDecoration(
-        color: AppTheme.safeColor.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusPill),
-        border: Border.all(color: AppTheme.safeColor.withValues(alpha: 0.3)),
+        color: AppTheme.surfaceColor,
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+        border: Border.all(
+          color: AppTheme.textSecondary.withValues(alpha: 0.15),
+        ),
       ),
-      child: const Text('VERIFIED', style: TextStyle(color: AppTheme.safeColor, fontSize: 10, fontWeight: FontWeight.bold)),
+      child: Column(
+        children: [
+          Icon(
+            icon,
+            size: 36,
+            color: AppTheme.textSecondary.withValues(alpha: 0.55),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            message,
+            style: AppTheme.captionStyle.copyWith(fontSize: 12.5),
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ),
     );
   }
 
-  void _showAddGuardianDialog(BuildContext context, WidgetRef ref) {
-    final nameController = TextEditingController();
-    final relationController = TextEditingController();
-    final phoneController = TextEditingController();
+  Future<void> _confirmRevokeGuardian(
+    GuardianLinkItem guardian,
+    bool isUrdu,
+    GuardianController notifier,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(AppStrings.get(isUrdu, 'remove_guardian_title')),
+        content: Text(AppStrings.get(isUrdu, 'remove_guardian_confirm')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(AppStrings.get(isUrdu, 'cancel')),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.errorColor,
+              foregroundColor: Colors.white,
+            ),
+            child: Text(AppStrings.get(isUrdu, 'remove_revoke')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await notifier.revokeLink(guardian.id);
+    }
+  }
 
-    showDialog(
+  Future<void> _confirmDeleteContact(
+    NonRahbarEmergencyContact contact,
+    bool isUrdu,
+    GuardianController notifier,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(AppStrings.get(isUrdu, 'delete_contact_title')),
+        content: Text(AppStrings.get(isUrdu, 'delete_contact_confirm')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(AppStrings.get(isUrdu, 'cancel')),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.errorColor,
+              foregroundColor: Colors.white,
+            ),
+            child: Text(AppStrings.get(isUrdu, 'delete')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await notifier.deleteEmergencyContact(contact.id);
+    }
+  }
+
+  Future<void> _showAddGuardianBottomSheet(bool isUrdu) async {
+    ref.read(guardianControllerProvider.notifier).clearLookupPreview();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppTheme.surfaceColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.cornerRadiusLg),
+        ),
+      ),
+      builder: (ctx) => _AddGuardianModal(isUrdu: isUrdu),
+    );
+  }
+
+  Future<void> _showAddContactDialog(
+    bool isUrdu,
+    GuardianController notifier,
+  ) async {
+    final nameController = TextEditingController();
+    final phoneController = TextEditingController();
+    final relationController = TextEditingController();
+
+    await showDialog<void>(
       context: context,
       builder: (ctx) {
         return AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.cornerRadiusLg)),
-          title: const Text('Invite Guardian', style: AppTheme.titleStyle),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+          ),
+          title: Text(AppStrings.get(isUrdu, 'add_contact')),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text('Add a trusted contact to your prototype safety network.', style: AppTheme.captionStyle),
-                const SizedBox(height: AppTheme.spacingMedium),
+                Text(
+                  AppStrings.get(isUrdu, 'non_rahbar_sms_note'),
+                  style: AppTheme.captionStyle.copyWith(fontSize: 12),
+                ),
+                const SizedBox(height: 12),
                 TextField(
                   controller: nameController,
                   decoration: InputDecoration(
-                    labelText: 'Name',
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm)),
+                    labelText: AppStrings.get(isUrdu, 'contact_name_label'),
+                    border: const OutlineInputBorder(),
                   ),
                 ),
-                const SizedBox(height: AppTheme.spacingSmall),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: phoneController,
+                  keyboardType: TextInputType.phone,
+                  decoration: InputDecoration(
+                    labelText: AppStrings.get(isUrdu, 'contact_phone_label'),
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
                 TextField(
                   controller: relationController,
                   decoration: InputDecoration(
-                    labelText: 'Relationship',
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm)),
-                  ),
-                ),
-                const SizedBox(height: AppTheme.spacingSmall),
-                TextField(
-                  controller: phoneController,
-                  decoration: InputDecoration(
-                    labelText: 'Phone',
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm)),
+                    labelText: AppStrings.get(isUrdu, 'relationship_label'),
+                    border: const OutlineInputBorder(),
                   ),
                 ),
               ],
@@ -345,102 +1060,297 @@ class GuardianScreen extends ConsumerWidget {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel', style: TextStyle(color: AppTheme.textSecondary)),
+              child: Text(AppStrings.get(isUrdu, 'cancel')),
             ),
             ElevatedButton(
-              onPressed: () {
-                if (nameController.text.isNotEmpty) {
-                  ref.read(guardianControllerProvider.notifier).addMockGuardian(
-                        nameController.text,
-                        relationController.text,
-                        phoneController.text,
-                      );
-                  Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Guardian added to prototype network'),
-                      backgroundColor: AppTheme.safeColor,
-                      behavior: SnackBarBehavior.floating,
-                    ),
-                  );
-                }
-              },
               style: ElevatedButton.styleFrom(
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.cornerRadiusPill)),
+                backgroundColor: AppTheme.pakistanGreen,
+                foregroundColor: Colors.white,
               ),
-              child: const Text('Invite'),
+              onPressed: () async {
+                final name = nameController.text.trim();
+                final phone = phoneController.text.trim();
+                final relation = relationController.text.trim();
+                if (name.isEmpty || phone.isEmpty || relation.isEmpty) return;
+                Navigator.pop(ctx);
+                await notifier.addEmergencyContact(
+                  name: name,
+                  phoneNumber: phone,
+                  relationship: relation,
+                );
+              },
+              child: Text(AppStrings.get(isUrdu, 'save')),
             ),
           ],
         );
       },
     );
+
+    nameController.dispose();
+    phoneController.dispose();
+    relationController.dispose();
+  }
+}
+
+class _AddGuardianModal extends ConsumerStatefulWidget {
+  final bool isUrdu;
+
+  const _AddGuardianModal({required this.isUrdu});
+
+  @override
+  ConsumerState<_AddGuardianModal> createState() => _AddGuardianModalState();
+}
+
+class _AddGuardianModalState extends ConsumerState<_AddGuardianModal> {
+  String _queryType = 'account_number';
+  bool _isPrimary = false;
+  final TextEditingController _queryController = TextEditingController();
+  final TextEditingController _relationshipController = TextEditingController();
+
+  @override
+  void dispose() {
+    _queryController.dispose();
+    _relationshipController.dispose();
+    super.dispose();
   }
 
-  Widget _buildSafetySharing(int count) {
-    return Row(
-      children: [
-        Expanded(
-          child: _buildSharingCard(
-            Icons.location_on_rounded,
-            'Location Sharing',
-            'Real-time location shared with your guardians',
-            'Enabled',
-            AppTheme.safeColor,
-          ),
-        ),
-        const SizedBox(width: AppTheme.spacingMedium),
-        Expanded(
-          child: _buildSharingCard(
-            Icons.notifications_active_rounded,
-            'Emergency Alerts',
-            'Shared with $count guardians during an emergency',
-            'Active',
-            AppTheme.safeColor,
-          ),
-        ),
-      ],
-    );
+  String _hintForType() {
+    switch (_queryType) {
+      case 'phone':
+        return AppStrings.get(widget.isUrdu, 'lookup_hint_phone');
+      case 'cnic':
+        return AppStrings.get(widget.isUrdu, 'lookup_hint_cnic');
+      case 'account_number':
+      default:
+        return AppStrings.get(widget.isUrdu, 'lookup_hint_account');
+    }
   }
 
-  Widget _buildSharingCard(IconData icon, String title, String subtitle, String status, Color statusColor) {
-    return Container(
-      padding: const EdgeInsets.all(AppTheme.spacingMedium),
-      decoration: BoxDecoration(
-        color: AppTheme.surfaceColor,
-        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
-        boxShadow: AppTheme.premiumShadow,
+  @override
+  Widget build(BuildContext context) {
+    final guardianState = ref.watch(guardianControllerProvider);
+    final notifier = ref.read(guardianControllerProvider.notifier);
+    final preview = guardianState.lookupPreview;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        AppTheme.spacingLarge,
+        AppTheme.spacingLarge,
+        AppTheme.spacingLarge,
+        AppTheme.spacingLarge + bottomInset,
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: statusColor.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              AppStrings.get(widget.isUrdu, 'lookup_guardian_title'),
+              style: AppTheme.titleStyle,
             ),
-            child: Icon(icon, color: statusColor, size: 24),
-          ),
-          const SizedBox(height: AppTheme.spacingMedium),
-          Text(title, style: AppTheme.bodyStyle.copyWith(fontWeight: FontWeight.w600)),
-          const SizedBox(height: 4),
-          Text(subtitle, style: AppTheme.captionStyle.copyWith(fontSize: 11)),
-          const SizedBox(height: AppTheme.spacingMedium),
-          Row(
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
+            const SizedBox(height: 12),
+            if (preview == null) ...[
+              Text(
+                AppStrings.get(widget.isUrdu, 'lookup_method_label'),
+                style: AppTheme.captionStyle.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-              const SizedBox(width: 6),
-              Text(status, style: TextStyle(color: statusColor, fontSize: 12, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final entry in <String, String>{
+                    'account_number': 'lookup_account_number',
+                    'phone': 'lookup_phone_number',
+                    'cnic': 'lookup_cnic',
+                  }.entries)
+                    ChoiceChip(
+                      label: Text(AppStrings.get(widget.isUrdu, entry.value)),
+                      selected: _queryType == entry.key,
+                      onSelected: (_) {
+                        setState(() => _queryType = entry.key);
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _queryController,
+                keyboardType: _queryType == 'phone' || _queryType == 'cnic'
+                    ? TextInputType.phone
+                    : TextInputType.text,
+                decoration: InputDecoration(
+                  hintText: _hintForType(),
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+              if (guardianState.error != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  guardianState.error!,
+                  style: const TextStyle(
+                    color: AppTheme.errorColor,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 16),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppTheme.pakistanGreen,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                ),
+                onPressed: guardianState.isLookingUp
+                    ? null
+                    : () async {
+                        final q = _queryController.text.trim();
+                        if (q.isEmpty) return;
+                        await notifier.lookupCandidate(
+                          queryType: _queryType,
+                          queryValue: q,
+                        );
+                      },
+                icon: guardianState.isLookingUp
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.search_rounded, size: 18),
+                label: Text(AppStrings.get(widget.isUrdu, 'verify_profile')),
+              ),
+            ] else ...[
+              Container(
+                padding: const EdgeInsets.all(AppTheme.spacingMedium),
+                decoration: BoxDecoration(
+                  color: AppTheme.lightGreenSurface,
+                  borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+                  border: Border.all(
+                    color: AppTheme.pakistanGreen.withValues(alpha: 0.3),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.verified_rounded,
+                          color: AppTheme.pakistanGreen,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            preview.displayName,
+                            style: AppTheme.bodyStyle.copyWith(
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${preview.rahbarAccountNumber} • ${preview.maskedPhone}',
+                      style: AppTheme.captionStyle.copyWith(fontSize: 12.5),
+                    ),
+                    if (preview.hasVerifiedProfile) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        AppStrings.get(widget.isUrdu, 'verified_user_badge'),
+                        style: const TextStyle(
+                          color: AppTheme.pakistanGreen,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _relationshipController,
+                decoration: InputDecoration(
+                  labelText: AppStrings.get(
+                    widget.isUrdu,
+                    'relationship_label',
+                  ),
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 6),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _isPrimary,
+                activeColor: AppTheme.pakistanGreen,
+                onChanged: (val) => setState(() => _isPrimary = val ?? false),
+                title: Text(
+                  AppStrings.get(widget.isUrdu, 'set_as_primary'),
+                  style: AppTheme.bodyStyle.copyWith(fontSize: 13.5),
+                ),
+              ),
+              if (guardianState.error != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  guardianState.error!,
+                  style: const TextStyle(
+                    color: AppTheme.errorColor,
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: guardianState.isSubmitting
+                          ? null
+                          : notifier.clearLookupPreview,
+                      child: Text(
+                        AppStrings.get(widget.isUrdu, 'change_search'),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppTheme.pakistanGreen,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: guardianState.isSubmitting
+                          ? null
+                          : () async {
+                              final rel = _relationshipController.text.trim();
+                              if (rel.isEmpty) return;
+                              final sent = await notifier.sendGuardianRequest(
+                                targetUserId: preview.targetUserId,
+                                relationship: rel,
+                                isPrimary: _isPrimary,
+                              );
+                              if (sent && context.mounted) {
+                                Navigator.pop(context);
+                              }
+                            },
+                      child:
+                          Text(AppStrings.get(widget.isUrdu, 'send_request')),
+                    ),
+                  ),
+                ],
+              ),
             ],
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
-
-
 }

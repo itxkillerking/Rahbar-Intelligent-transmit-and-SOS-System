@@ -314,20 +314,6 @@ class GuardianController extends StateNotifier<GuardianState> {
       return null;
     }
   }
-
-  /// Temporary adapter keeping legacy `GuardianScreen` dialog compiling until
-  /// Task 2 replaces the screen UI.
-  Future<void> addMockGuardian(
-    String name,
-    String relationship,
-    String phone,
-  ) async {
-    await addEmergencyContact(
-      name: name,
-      phoneNumber: phone,
-      relationship: relationship,
-    );
-  }
 }
 
 final guardianControllerProvider =

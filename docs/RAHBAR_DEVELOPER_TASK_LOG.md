@@ -166,5 +166,17 @@
   - [guardian_models_test.dart](file:///d:/Project-RahbAR-FYP/test/domain/guardian_models_test.dart) & [guardian_controller_test.dart](file:///d:/Project-RahbAR-FYP/test/application/guardian_controller_test.dart) — Added model JSON parsing and controller workflow tests.
 - **Verification:** `flutter analyze --no-pub` passed on modified/added Dart files (`flutter test` pending PowerShell run).
 
+---
+
+## Entry #14 — Phase 2 Batch 2A-2 / Task 2: Guardians Screen UI, Lookup Verification & EN/UR Localization (`feat/phase2-guardian-tracking`)
+- **Branch:** `feat/phase2-guardian-tracking`
+- **Implemented:**
+  - [guardian_screen.dart](file:///d:/Project-RahbAR-FYP/lib/presentation/guardians/guardian_screen.dart) — Rebuilt Guardians tab wired to `guardianControllerProvider`: **My RAHBAR Account ID** card with Copy ID & privacy note, `RefreshIndicator`, segmented **My Safety Network** / **People I Protect** tabs, **Incoming Requests** (Accept/Reject), **My RAHBAR Guardians** (2-step Account #/Phone/CNIC lookup preview before Send Request, status badges, confirmation revoke), **Non-RAHBAR Emergency Contacts** (SMS-only on SOS CRUD), and watched-ward cards with `View Live Map` hook.
+  - [guardian_controller.dart](file:///d:/Project-RahbAR-FYP/lib/application/guardian_controller.dart) — Removed temporary `addMockGuardian` prototype adapter.
+  - [locale_controller.dart](file:///d:/Project-RahbAR-FYP/lib/application/locale_controller.dart) — Added bilingual EN/UR translations for all Guardian onboarding, lookup, privacy, and contacts UI labels.
+  - [guardian_screen_test.dart](file:///d:/Project-RahbAR-FYP/test/presentation/guardian_screen_test.dart) *(added)* — Widget test verifying Account ID, incoming request Accept, 2-step lookup preview before Send Request, and People I Protect tab switch.
+- **Verification:** `flutter analyze --no-pub` passed on modified/added Dart files (`flutter test` pending PowerShell run).
+
+
 
 
