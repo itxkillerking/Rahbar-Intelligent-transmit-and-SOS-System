@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../application/auth/auth_controller.dart';
 import '../../application/guardian_controller.dart';
 import '../../application/guardian_offline_sms_controller.dart';
 import '../../application/locale_controller.dart';
@@ -38,6 +39,10 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(_checkSmsPermissions());
+      final gState = ref.read(guardianControllerProvider);
+      if (gState.overview == null && !gState.isLoading) {
+        unawaited(ref.read(guardianControllerProvider.notifier).loadOverview());
+      }
     });
   }
 
@@ -90,7 +95,20 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
   @override
   Widget build(BuildContext context) {
     final guardianState = ref.watch(guardianControllerProvider);
-    final offlineSmsMap = ref.watch(guardianOfflineSmsControllerProvider);
+    final activeOfflineWardKeys = ref.watch(
+      guardianOfflineSmsControllerProvider.select((m) => m.keys.join('|')),
+    );
+    final profileAccountId = ref.watch(
+      authControllerProvider.select(
+        (s) => s.profile?.rahbarAccountNumber ?? '',
+      ),
+    );
+    final effectiveAccountId = guardianState.myAccountNumber.trim().isNotEmpty
+        ? guardianState.myAccountNumber.trim()
+        : profileAccountId.trim();
+    final offlineSmsWardIds = activeOfflineWardKeys.isEmpty
+        ? const <String>{}
+        : activeOfflineWardKeys.split('|').toSet();
     final isUrdu = ref.watch(localeProvider);
     final notifier = ref.read(guardianControllerProvider.notifier);
     final bottomPadding = MediaQuery.of(context).padding.bottom + 100.0;
@@ -132,7 +150,7 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     const SizedBox(height: AppTheme.spacingMedium),
-                    _buildAccountIdCard(guardianState, isUrdu),
+                    _buildAccountIdCard(effectiveAccountId, guardianState.isLoading, isUrdu),
                     const SizedBox(height: AppTheme.spacingSmall),
                     _buildOfflineSmsPermissionCard(isUrdu),
                     if (guardianState.error != null) ...[
@@ -152,7 +170,7 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
                     else
                       _buildPeopleIProtectTab(
                         guardianState,
-                        offlineSmsMap,
+                        offlineSmsWardIds,
                         isUrdu,
                       ),
                   ],
@@ -165,9 +183,14 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
     );
   }
 
-  Widget _buildAccountIdCard(GuardianState state, bool isUrdu) {
-    final accountId =
-        state.myAccountNumber.isNotEmpty ? state.myAccountNumber : '—';
+  Widget _buildAccountIdCard(
+    String effectiveAccountId,
+    bool isLoading,
+    bool isUrdu,
+  ) {
+    final accountId = effectiveAccountId.isNotEmpty
+        ? effectiveAccountId
+        : (isLoading ? AppStrings.get(isUrdu, 'loading') : '—');
 
     return Container(
       padding: const EdgeInsets.all(AppTheme.spacingMedium),
@@ -218,9 +241,9 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
                 ),
               ),
               OutlinedButton.icon(
-                onPressed: state.myAccountNumber.isEmpty
+                onPressed: effectiveAccountId.isEmpty
                     ? null
-                    : () => _copyAccountId(state.myAccountNumber, isUrdu),
+                    : () => _copyAccountId(effectiveAccountId, isUrdu),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: AppTheme.pakistanGreen,
                   side: BorderSide(
@@ -571,7 +594,7 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
 
   Widget _buildPeopleIProtectTab(
     GuardianState state,
-    Map<String, GuardianOfflineSmsState> offlineSmsMap,
+    Set<String> offlineSmsWardIds,
     bool isUrdu,
   ) {
     if (state.watchedWards.isEmpty) {
@@ -588,7 +611,7 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
           Builder(
             builder: (context) {
               final hasOfflineSms =
-                  offlineSmsMap.containsKey(ward.requesterUserId);
+                  offlineSmsWardIds.contains(ward.requesterUserId);
               return Container(
                 padding: const EdgeInsets.all(AppTheme.spacingMedium),
                 decoration: BoxDecoration(
@@ -1195,7 +1218,7 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
           top: Radius.circular(AppTheme.cornerRadiusLg),
         ),
       ),
-      builder: (ctx) => _AddGuardianModal(isUrdu: isUrdu),
+      builder: (ctx) => _AddGuardianSheet(isUrdu: isUrdu),
     );
   }
 
@@ -1203,104 +1226,178 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
     bool isUrdu,
     GuardianController notifier,
   ) async {
-    final nameController = TextEditingController();
-    final phoneController = TextEditingController();
-    final relationController = TextEditingController();
-
-    await showDialog<void>(
+    await showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
-          ),
-          title: Text(AppStrings.get(isUrdu, 'add_contact')),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+      isScrollControlled: true,
+      backgroundColor: AppTheme.surfaceColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.cornerRadiusLg),
+        ),
+      ),
+      builder: (ctx) => _AddEmergencyContactSheet(
+        isUrdu: isUrdu,
+        notifier: notifier,
+      ),
+    );
+  }
+}
+
+class _AddEmergencyContactSheet extends StatefulWidget {
+  final bool isUrdu;
+  final GuardianController notifier;
+
+  const _AddEmergencyContactSheet({
+    required this.isUrdu,
+    required this.notifier,
+  });
+
+  @override
+  State<_AddEmergencyContactSheet> createState() =>
+      _AddEmergencyContactSheetState();
+}
+
+class _AddEmergencyContactSheetState extends State<_AddEmergencyContactSheet> {
+  late final TextEditingController _nameController;
+  late final TextEditingController _phoneController;
+  late final TextEditingController _relationController;
+  bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController = TextEditingController();
+    _phoneController = TextEditingController();
+    _relationController = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _phoneController.dispose();
+    _relationController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final name = _nameController.text.trim();
+    final phone = _phoneController.text.trim();
+    final relation = _relationController.text.trim();
+    if (name.isEmpty || phone.isEmpty || relation.isEmpty || _isSaving) return;
+
+    setState(() => _isSaving = true);
+    final ok = await widget.notifier.addEmergencyContact(
+      name: name,
+      phoneNumber: phone,
+      relationship: relation,
+    );
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+    if (ok) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        AppTheme.spacingLarge,
+        AppTheme.spacingLarge,
+        AppTheme.spacingLarge,
+        AppTheme.spacingLarge + bottomInset,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              AppStrings.get(widget.isUrdu, 'add_contact'),
+              style: AppTheme.titleStyle,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              AppStrings.get(widget.isUrdu, 'non_rahbar_sms_note'),
+              style: AppTheme.captionStyle.copyWith(fontSize: 12),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _nameController,
+              decoration: InputDecoration(
+                labelText: AppStrings.get(widget.isUrdu, 'contact_name_label'),
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _phoneController,
+              keyboardType: TextInputType.phone,
+              decoration: InputDecoration(
+                labelText: AppStrings.get(widget.isUrdu, 'contact_phone_label'),
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _relationController,
+              decoration: InputDecoration(
+                labelText: AppStrings.get(widget.isUrdu, 'relationship_label'),
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
               children: [
-                Text(
-                  AppStrings.get(isUrdu, 'non_rahbar_sms_note'),
-                  style: AppTheme.captionStyle.copyWith(fontSize: 12),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: nameController,
-                  decoration: InputDecoration(
-                    labelText: AppStrings.get(isUrdu, 'contact_name_label'),
-                    border: const OutlineInputBorder(),
+                Expanded(
+                  child: TextButton(
+                    onPressed:
+                        _isSaving ? null : () => Navigator.of(context).pop(),
+                    child: Text(AppStrings.get(widget.isUrdu, 'cancel')),
                   ),
                 ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: phoneController,
-                  keyboardType: TextInputType.phone,
-                  decoration: InputDecoration(
-                    labelText: AppStrings.get(isUrdu, 'contact_phone_label'),
-                    border: const OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: relationController,
-                  decoration: InputDecoration(
-                    labelText: AppStrings.get(isUrdu, 'relationship_label'),
-                    border: const OutlineInputBorder(),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.pakistanGreen,
+                      foregroundColor: Colors.white,
+                    ),
+                    onPressed: _isSaving ? null : _submit,
+                    child: Text(AppStrings.get(widget.isUrdu, 'save')),
                   ),
                 ),
               ],
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(AppStrings.get(isUrdu, 'cancel')),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppTheme.pakistanGreen,
-                foregroundColor: Colors.white,
-              ),
-              onPressed: () async {
-                final name = nameController.text.trim();
-                final phone = phoneController.text.trim();
-                final relation = relationController.text.trim();
-                if (name.isEmpty || phone.isEmpty || relation.isEmpty) return;
-                Navigator.pop(ctx);
-                await notifier.addEmergencyContact(
-                  name: name,
-                  phoneNumber: phone,
-                  relationship: relation,
-                );
-              },
-              child: Text(AppStrings.get(isUrdu, 'save')),
-            ),
           ],
-        );
-      },
+        ),
+      ),
     );
-
-    nameController.dispose();
-    phoneController.dispose();
-    relationController.dispose();
   }
 }
 
-class _AddGuardianModal extends ConsumerStatefulWidget {
+class _AddGuardianSheet extends ConsumerStatefulWidget {
   final bool isUrdu;
 
-  const _AddGuardianModal({required this.isUrdu});
+  const _AddGuardianSheet({required this.isUrdu});
 
   @override
-  ConsumerState<_AddGuardianModal> createState() => _AddGuardianModalState();
+  ConsumerState<_AddGuardianSheet> createState() => _AddGuardianSheetState();
 }
 
-class _AddGuardianModalState extends ConsumerState<_AddGuardianModal> {
+class _AddGuardianSheetState extends ConsumerState<_AddGuardianSheet> {
   String _queryType = 'account_number';
   bool _isPrimary = false;
-  final TextEditingController _queryController = TextEditingController();
-  final TextEditingController _relationshipController = TextEditingController();
+  late final TextEditingController _queryController;
+  late final TextEditingController _relationshipController;
+
+  @override
+  void initState() {
+    super.initState();
+    _queryController = TextEditingController();
+    _relationshipController = TextEditingController();
+  }
 
   @override
   void dispose() {
@@ -1532,8 +1629,9 @@ class _AddGuardianModalState extends ConsumerState<_AddGuardianModal> {
                                 relationship: rel,
                                 isPrimary: _isPrimary,
                               );
-                              if (sent && context.mounted) {
-                                Navigator.pop(context);
+                              if (!mounted) return;
+                              if (sent) {
+                                Navigator.of(this.context).pop();
                               }
                             },
                       child:

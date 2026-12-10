@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rahbar/data/static/pakistan_offline_regions.dart';
 import 'package:rahbar/domain/models/offline_map_package.dart';
 import 'package:rahbar/domain/models/routing_models.dart';
 import 'package:rahbar/domain/services/offline_coverage_checker.dart';
@@ -104,5 +105,66 @@ void main() {
 
     expect(result.status, OfflineCoverageAssessment.packageMissing);
     expect(result.isCovered, isFalse);
+  });
+
+  test('catalogue includes full Greater Lahore District, Kasur District, and Sheikhupura District bounds', () {
+    final lahore = PakistanOfflineRegions.findById('lahore_greater_metro');
+    final kasur = PakistanOfflineRegions.findById('kasur_district');
+    final sheikhupura = PakistanOfflineRegions.findById('sheikhupura_district');
+
+    expect(lahore, isNotNull);
+    expect(kasur, isNotNull);
+    expect(sheikhupura, isNotNull);
+
+    final readyPackages = [
+      OfflineMapPackage(
+        spec: lahore!,
+        hasStylePack: true,
+        hasMapTiles: true,
+        hasRoutingData: true,
+      ),
+      OfflineMapPackage(
+        spec: kasur!,
+        hasStylePack: true,
+        hasMapTiles: true,
+        hasRoutingData: true,
+      ),
+      OfflineMapPackage(
+        spec: sheikhupura!,
+        hasStylePack: true,
+        hasMapTiles: true,
+        hasRoutingData: true,
+      ),
+    ];
+
+    // UOL / Bhobtian Chowk (South Lahore) -> Thokar Niaz Baig
+    expect(
+      checkOfflineCoverage(
+        const LatLngPoint(latitude: 31.3910, longitude: 74.2410),
+        const LatLngPoint(latitude: 31.4697, longitude: 74.2728),
+        readyPackages,
+      ).isCovered,
+      isTrue,
+    );
+
+    // Kasur City -> Pattoki
+    expect(
+      checkOfflineCoverage(
+        const LatLngPoint(latitude: 31.1179, longitude: 74.4408),
+        const LatLngPoint(latitude: 31.0249, longitude: 73.8479),
+        readyPackages,
+      ).coveringPackage?.spec.id,
+      'kasur_district',
+    );
+
+    // Sheikhupura City -> Muridke
+    expect(
+      checkOfflineCoverage(
+        const LatLngPoint(latitude: 31.7167, longitude: 73.9850),
+        const LatLngPoint(latitude: 31.8020, longitude: 74.2550),
+        readyPackages,
+      ).coveringPackage?.spec.id,
+      'sheikhupura_district',
+    );
   });
 }

@@ -105,11 +105,22 @@ class InMemoryGuardianDb:
         if "FROM users" in sql:
             rows = list(self.users.values())
             for k, v in params.items():
-                if k.startswith("rahbar_account_number"):
-                    rows = [u for u in rows if u.rahbar_account_number == v]
-                elif k.startswith("phone_number"):
+                if k.startswith("rahbar_account_number") or k.startswith("upper"):
+                    vals = v if isinstance(v, (list, tuple, set)) else [v]
+                    wanted = {str(x).strip().upper() for x in vals}
+                    rows = [
+                        u
+                        for u in rows
+                        if (u.rahbar_account_number or "").strip().upper() in wanted
+                    ]
+                elif k.startswith("phone_number") or k.startswith("replace"):
                     vals = set(v if isinstance(v, (list, tuple, set)) else [v])
-                    rows = [u for u in rows if u.phone_number in vals]
+                    rows = [
+                        u
+                        for u in rows
+                        if u.phone_number in vals
+                        or u.phone_number.replace("-", "").replace(" ", "") in vals
+                    ]
                 elif k.startswith("account_status"):
                     rows = [u for u in rows if u.account_status == v]
                 elif k.startswith("id"):
@@ -121,8 +132,14 @@ class InMemoryGuardianDb:
         if "FROM user_profiles" in sql:
             rows = list(self.profiles.values())
             for k, v in params.items():
-                if k.startswith("cnic"):
-                    rows = [p for p in rows if p.cnic == v]
+                if k.startswith("cnic") or k.startswith("replace"):
+                    vals = v if isinstance(v, (list, tuple, set)) else [v]
+                    wanted = {str(x).replace("-", "").replace(" ", "") for x in vals}
+                    rows = [
+                        p
+                        for p in rows
+                        if (p.cnic or "").replace("-", "").replace(" ", "") in wanted
+                    ]
                 elif k.startswith("user_id"):
                     vals = v if isinstance(v, (list, tuple, set)) else [v]
                     wanted = {str(x) for x in vals}
@@ -606,5 +623,104 @@ async def test_live_share_toggle_pause_vs_sos_override_and_command_center_rbac()
             own_del = await ac.delete(f"/api/v1/guardians/contacts/{cid}")
             assert own_del.status_code == 204
             assert len(db.contacts) == 0
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_auto_provision_account_id_and_normalized_lookup():
+    db = InMemoryGuardianDb()
+    caller = User(
+        id=uuid.uuid4(),
+        phone_number="+923001112200",
+        rahbar_account_number="",
+        phone_verified=True,
+        profile_completed=False,
+        account_status="active",
+    )
+    target = User(
+        id=uuid.uuid4(),
+        phone_number="+923009998877",
+        rahbar_account_number="",
+        phone_verified=True,
+        profile_completed=True,
+        account_status="active",
+    )
+    db.users[str(caller.id)] = caller
+    db.users[str(target.id)] = target
+
+    def _make_user(phone: str, account_num: str, name: str, cnic: str):
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc)
+        uid = uuid.uuid4()
+        u = User(
+            id=uid,
+            phone_number=phone,
+            rahbar_account_number=account_num,
+            phone_verified=True,
+            profile_completed=True,
+            account_status="active",
+        )
+        prof = UserProfile(
+            id=uuid.uuid4(),
+            user_id=uid,
+            full_name=name,
+            cnic=cnic,
+            created_at=now,
+            updated_at=now,
+        )
+        return {"user": u, "profile": prof}
+
+    cnic_target = _make_user(
+        phone="+923217776655",
+        account_num="RHB-CNIC12",
+        name="Ayesha Khan",
+        cnic="3520212345671",
+    )
+    db.users[str(cnic_target["user"].id)] = cnic_target["user"]
+    db.profiles[str(cnic_target["user"].id)] = cnic_target["profile"]
+
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_current_user] = lambda: caller
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            # 1. Overview auto-provisions RHB-XXXXXX and UserProfile for caller (never 404).
+            ov_res = await ac.get("/api/v1/guardians/overview")
+            assert ov_res.status_code == 200
+            ov_data = ov_res.json()
+            assert ov_data["rahbar_account_number"].startswith("RHB-")
+            assert len(ov_data["rahbar_account_number"]) == 10
+            assert str(caller.id) in db.profiles
+
+            # 2. Phone lookup with 03XX and dashes matches +923XX target without UserProfile,
+            #    auto-creating target's UserProfile & RHB-XXXXXX.
+            phone_res = await ac.post(
+                "/api/v1/guardians/lookup",
+                json={"query_type": "phone", "query_value": "0300-9998877"},
+            )
+            assert phone_res.status_code == 200
+            phone_body = phone_res.json()
+            assert phone_body["target_user_id"] == str(target.id)
+            assert phone_body["rahbar_account_number"].startswith("RHB-")
+            assert str(target.id) in db.profiles
+
+            # 3. Account lookup works case-insensitively without 'RHB-' prefix.
+            acct_bare = phone_body["rahbar_account_number"][4:].lower()
+            acct_res = await ac.post(
+                "/api/v1/guardians/lookup",
+                json={"query_type": "account_number", "query_value": acct_bare},
+            )
+            assert acct_res.status_code == 200
+            assert acct_res.json()["target_user_id"] == str(target.id)
+
+            # 4. Dashed CNIC matches stored undashed CNIC identically.
+            cnic_res = await ac.post(
+                "/api/v1/guardians/lookup",
+                json={"query_type": "cnic", "query_value": "35202-1234567-1"},
+            )
+            assert cnic_res.status_code == 200
+            assert cnic_res.json()["target_user_id"] == str(cnic_target["user"].id)
     finally:
         app.dependency_overrides.clear()

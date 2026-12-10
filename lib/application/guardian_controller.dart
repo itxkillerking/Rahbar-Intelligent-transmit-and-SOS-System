@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../domain/models/guardian.dart';
 import '../domain/repositories/guardian_repository.dart';
+import 'auth/auth_controller.dart';
 import 'providers.dart';
 
 class GuardianState {
@@ -90,19 +91,34 @@ class GuardianController extends StateNotifier<GuardianState> {
 
   GuardianRepository get _repo => _ref.read(guardianRepositoryProvider);
 
+  String _profileAccountFallback() {
+    if (!_ref.exists(authControllerProvider)) return '';
+    try {
+      return _ref.read(authControllerProvider).profile?.rahbarAccountNumber?.trim() ??
+          '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   Future<void> _syncOverviewAndCache(
     GuardianNetworkOverview overview, {
     bool clearLookup = false,
   }) async {
+    final effectiveOverview = overview.myAccountNumber.trim().isEmpty
+        ? overview.copyWith(myAccountNumber: _profileAccountFallback())
+        : overview;
     state = state.copyWith(
-      overview: overview,
+      overview: effectiveOverview,
       isLoading: false,
       isSubmitting: false,
       clearLookupPreview: clearLookup,
       clearError: true,
     );
     try {
-      await _ref.read(offlineSmsRecipientCacheProvider).saveFromOverview(overview);
+      await _ref
+          .read(offlineSmsRecipientCacheProvider)
+          .saveFromOverview(effectiveOverview);
     } catch (_) {}
   }
 

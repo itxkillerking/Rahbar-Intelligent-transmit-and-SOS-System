@@ -273,6 +273,19 @@ class OfflineMapController extends StateNotifier<OfflineMapState> {
           (progress) async {
             state = state.copyWith(activeDownload: progress);
             if (progress.stage == OfflineDownloadStage.completed) {
+              final optimistic = state.packages
+                  .map(
+                    (pkg) => pkg.spec.id == spec.id
+                        ? pkg.copyWith(
+                            hasStylePack: true,
+                            hasMapTiles: true,
+                            hasRoutingData: true,
+                            lastUpdatedUtc: DateTime.now().toUtc(),
+                          )
+                        : pkg,
+                  )
+                  .toList(growable: false);
+              state = state.copyWith(packages: optimistic);
               await refresh();
               state = state.copyWith(
                 infoMessage:

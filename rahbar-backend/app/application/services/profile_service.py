@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.exc import IntegrityError
 from app.domain.entities.profile import UserProfile
-from app.domain.entities.user import User
+from app.domain.entities.user import User, generate_rahbar_account_number
 from app.schemas.profile import ProfilePatchRequest
 from app.application.event_bus.dispatcher import dispatcher
 from app.domain.events.user_events import ProfileCompleted
@@ -14,15 +14,41 @@ class ProfileService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
-    async def get_profile(self, user: User) -> dict:
+    async def _ensure_account_and_profile(self, user: User) -> UserProfile:
+        changed = False
+        existing_code = (getattr(user, "rahbar_account_number", None) or "").strip()
+        if not existing_code:
+            for _ in range(10):
+                candidate = generate_rahbar_account_number()
+                dup = await self.db.execute(
+                    select(User).where(User.rahbar_account_number == candidate)
+                )
+                if dup.scalar_one_or_none() is None:
+                    user.rahbar_account_number = candidate
+                    self.db.add(user)
+                    changed = True
+                    break
+
         stmt = select(UserProfile).where(UserProfile.user_id == user.id)
         result = await self.db.execute(stmt)
         profile = result.scalar_one_or_none()
+        if profile is None:
+            profile = UserProfile(user_id=user.id)
+            self.db.add(profile)
+            changed = True
+
+        if changed:
+            await self.db.commit()
+        return profile
+
+    async def get_profile(self, user: User) -> dict:
+        profile = await self._ensure_account_and_profile(user)
 
         response = {
             "phone_number": user.phone_number,
             "phone_verified": user.phone_verified,
             "profile_completed": user.profile_completed,
+            "rahbar_account_number": getattr(user, "rahbar_account_number", None),
         }
 
         if profile:

@@ -57,10 +57,12 @@ class _AutoTripStopPromptOverlayState
 
   @override
   Widget build(BuildContext context) {
-    final autoTripState = ref.watch(autoTripCoordinatorProvider);
+    final isVisible = ref.watch(
+      autoTripCoordinatorProvider.select(
+        (s) => s.isStopPromptVisible && !s.snapshot.isSosLocked,
+      ),
+    );
     final isUrdu = ref.watch(localeProvider);
-    final isVisible = autoTripState.isStopPromptVisible &&
-        !autoTripState.snapshot.isSosLocked;
 
     ref.listen<AutoTripCoordinatorState>(
       autoTripCoordinatorProvider,
@@ -381,29 +383,37 @@ class AutoTripStatusPill extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final autoTripState = ref.watch(autoTripCoordinatorProvider);
+    final pillState = ref.watch(
+      autoTripCoordinatorProvider.select(
+        (s) => (
+          isRecording: s.isAutoTripRecording,
+          isSosLocked: s.snapshot.isSosLocked,
+          phase: s.snapshot.phase,
+          waitUntilUtc: s.waitUntilUtc,
+        ),
+      ),
+    );
     final isUrdu = ref.watch(localeProvider);
 
-    if (!autoTripState.isAutoTripRecording) {
+    if (!pillState.isRecording) {
       return const SizedBox.shrink();
     }
 
-    final snapshot = autoTripState.snapshot;
     final Color bg;
     final Color border;
     final Color fg;
     final IconData icon;
     final String text;
 
-    if (snapshot.isSosLocked) {
+    if (pillState.isSosLocked) {
       bg = AppTheme.primaryColor.withValues(alpha: 0.08);
       border = AppTheme.primaryColor.withValues(alpha: 0.35);
       fg = AppTheme.primaryColor;
       icon = Icons.lock_rounded;
       text = AppStrings.get(isUrdu, 'auto_trip_status_sos_locked');
-    } else if (snapshot.phase == AutoTripPhase.waiting &&
-        autoTripState.waitUntilUtc != null) {
-      final local = autoTripState.waitUntilUtc!.toLocal();
+    } else if (pillState.phase == AutoTripPhase.waiting &&
+        pillState.waitUntilUtc != null) {
+      final local = pillState.waitUntilUtc!.toLocal();
       final hh = local.hour.toString().padLeft(2, '0');
       final mm = local.minute.toString().padLeft(2, '0');
       bg = const Color(0xFFFFFBEB);

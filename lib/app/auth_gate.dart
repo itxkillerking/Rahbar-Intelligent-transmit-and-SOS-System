@@ -12,9 +12,11 @@ class AuthGate extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final authState = ref.watch(authControllerProvider);
+    final authStatus = ref.watch(
+      authControllerProvider.select((s) => s.status),
+    );
 
-    switch (authState.status) {
+    switch (authStatus) {
       case AuthState.checkingSession:
         return const _SplashLoadingScreen();
       case AuthState.unauthenticated:

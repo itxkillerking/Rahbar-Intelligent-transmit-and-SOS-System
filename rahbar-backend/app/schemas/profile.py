@@ -73,6 +73,7 @@ class ProfileResponse(BaseModel):
     phone_number: str
     phone_verified: bool
     profile_completed: bool
+    rahbar_account_number: Optional[str] = None
 
     full_name: Optional[str] = None
     username: Optional[str] = None

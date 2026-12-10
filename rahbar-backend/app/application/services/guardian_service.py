@@ -3,12 +3,12 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.entities.guardian import EmergencyContact, GuardianLink
 from app.domain.entities.profile import UserProfile
-from app.domain.entities.user import User
+from app.domain.entities.user import User, generate_rahbar_account_number
 from app.schemas.guardian import (
     EmergencyContactCreate,
     EmergencyContactResponse,
@@ -36,36 +36,85 @@ def resolve_user_display_name(user: User, profile: UserProfile | None) -> str:
 
 
 def _normalize_phone_candidates(value: str) -> list[str]:
-    cleaned = re.sub(r"[\s\-()]+", "", value.strip())
+    cleaned = re.sub(r"[\s\-().]+", "", value.strip())
     candidates: list[str] = []
     if cleaned:
         candidates.append(cleaned)
     digits = re.sub(r"[^0-9]", "", cleaned)
+    if digits.startswith("00") and len(digits) > 4:
+        digits = digits[2:]
     if digits.startswith("03") and len(digits) == 11:
-        candidates.append(f"+92{digits[1:]}")
+        core = digits[1:]
+        candidates.extend([f"+92{core}", f"92{core}", f"0{core}", core])
     elif digits.startswith("923") and len(digits) == 12:
-        candidates.append(f"+{digits}")
-        candidates.append(f"0{digits[2:]}")
+        core = digits[2:]
+        candidates.extend([f"+{digits}", digits, f"0{core}", core])
     elif digits.startswith("3") and len(digits) == 10:
-        candidates.append(f"+92{digits}")
-        candidates.append(f"0{digits}")
+        candidates.extend([f"+92{digits}", f"92{digits}", f"0{digits}", digits])
+    elif digits:
+        candidates.extend([digits, f"+{digits}"])
     return list(dict.fromkeys(candidates))
 
 
 def _normalize_account_number(value: str) -> str:
-    cleaned = re.sub(r"[\s]+", "", value.strip().upper())
-    if not cleaned.startswith("RHB-") and len(cleaned) == 6:
-        return f"RHB-{cleaned}"
-    return cleaned
+    upper_no_spaces = re.sub(r"[\s]+", "", value.strip().upper())
+    alnum = re.sub(r"[^A-Z0-9]", "", upper_no_spaces)
+    if alnum.startswith("RHB") and len(alnum) == 9:
+        return f"RHB-{alnum[3:]}"
+    if len(alnum) == 6:
+        return f"RHB-{alnum}"
+    return upper_no_spaces
+
+
+def _account_candidates(value: str) -> list[str]:
+    normalized = _normalize_account_number(value)
+    bare = normalized[4:] if normalized.startswith("RHB-") else normalized
+    compact = normalized.replace("-", "")
+    return list(dict.fromkeys([normalized, bare, compact]))
 
 
 def _normalize_cnic(value: str) -> str:
     return re.sub(r"[^0-9]", "", value.strip())
 
 
+def _cnic_candidates(digits: str) -> list[str]:
+    if len(digits) != 13:
+        return [digits]
+    dashed = f"{digits[:5]}-{digits[5:12]}-{digits[12]}"
+    return [digits, dashed]
+
+
 class GuardianService:
     def __init__(self, db: AsyncSession):
         self.db = db
+
+    async def _ensure_user_profile_and_account_id(self, user: User) -> UserProfile:
+        changed = False
+        current_code = (getattr(user, "rahbar_account_number", None) or "").strip()
+        if not current_code:
+            for _ in range(10):
+                candidate = generate_rahbar_account_number()
+                dup_res = await self.db.execute(
+                    select(User).where(User.rahbar_account_number == candidate)
+                )
+                if dup_res.scalar_one_or_none() is None:
+                    user.rahbar_account_number = candidate
+                    self.db.add(user)
+                    changed = True
+                    break
+
+        prof_res = await self.db.execute(
+            select(UserProfile).where(UserProfile.user_id == user.id)
+        )
+        profile = prof_res.scalar_one_or_none()
+        if profile is None:
+            profile = UserProfile(user_id=user.id)
+            self.db.add(profile)
+            changed = True
+
+        if changed:
+            await self.db.commit()
+        return profile
 
     async def _load_profiles_by_user_id(
         self,
@@ -136,6 +185,7 @@ class GuardianService:
         caller: User,
         payload: GuardianLookupRequest,
     ) -> GuardianLookupPreview:
+        await self._ensure_user_profile_and_account_id(caller)
         target_user: User | None = None
         target_profile: UserProfile | None = None
 
@@ -148,6 +198,17 @@ class GuardianService:
                 )
             )
             target_user = res.scalar_one_or_none()
+            if target_user is None:
+                acct_variants = _account_candidates(payload.query_value)
+                fallback_res = await self.db.execute(
+                    select(User).where(
+                        func.upper(func.trim(User.rahbar_account_number)).in_(
+                            acct_variants
+                        ),
+                        User.account_status == "active",
+                    )
+                )
+                target_user = fallback_res.scalar_one_or_none()
         elif payload.query_type == "phone":
             candidates = _normalize_phone_candidates(payload.query_value)
             if candidates:
@@ -158,6 +219,44 @@ class GuardianService:
                     )
                 )
                 target_user = res.scalar_one_or_none()
+                if target_user is None:
+                    normalized_col = func.replace(
+                        func.replace(
+                            func.replace(
+                                func.replace(User.phone_number, "-", ""),
+                                " ",
+                                "",
+                            ),
+                            "(",
+                            "",
+                        ),
+                        ")",
+                        "",
+                    )
+                    fallback_res = await self.db.execute(
+                        select(User).where(
+                            normalized_col.in_(candidates),
+                            User.account_status == "active",
+                        )
+                    )
+                    target_user = fallback_res.scalar_one_or_none()
+                if target_user is None:
+                    profile_phone_col = getattr(UserProfile, "phone_number", None)
+                    if profile_phone_col is not None:
+                        prof_phone_res = await self.db.execute(
+                            select(UserProfile).where(
+                                profile_phone_col.in_(candidates)
+                            )
+                        )
+                        matched_profile = prof_phone_res.scalar_one_or_none()
+                        if matched_profile is not None:
+                            user_res = await self.db.execute(
+                                select(User).where(
+                                    User.id == matched_profile.user_id,
+                                    User.account_status == "active",
+                                )
+                            )
+                            target_user = user_res.scalar_one_or_none()
         elif payload.query_type == "cnic":
             cnic_digits = _normalize_cnic(payload.query_value)
             if len(cnic_digits) != 13:
@@ -165,10 +264,21 @@ class GuardianService:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="CNIC must contain 13 digits",
                 )
+            cnic_variants = _cnic_candidates(cnic_digits)
             prof_res = await self.db.execute(
-                select(UserProfile).where(UserProfile.cnic == cnic_digits)
+                select(UserProfile).where(UserProfile.cnic.in_(cnic_variants))
             )
             target_profile = prof_res.scalar_one_or_none()
+            if target_profile is None:
+                normalized_cnic_col = func.replace(
+                    func.replace(UserProfile.cnic, "-", ""),
+                    " ",
+                    "",
+                )
+                prof_res = await self.db.execute(
+                    select(UserProfile).where(normalized_cnic_col == cnic_digits)
+                )
+                target_profile = prof_res.scalar_one_or_none()
             if target_profile is not None:
                 user_res = await self.db.execute(
                     select(User).where(
@@ -190,11 +300,7 @@ class GuardianService:
                 detail="You cannot add yourself as a guardian",
             )
 
-        if target_profile is None:
-            prof_res = await self.db.execute(
-                select(UserProfile).where(UserProfile.user_id == target_user.id)
-            )
-            target_profile = prof_res.scalar_one_or_none()
+        target_profile = await self._ensure_user_profile_and_account_id(target_user)
 
         return GuardianLookupPreview(
             target_user_id=target_user.id,
@@ -410,6 +516,7 @@ class GuardianService:
         return bool(caller.live_share_enabled)
 
     async def get_overview(self, caller: User) -> GuardianNetworkOverview:
+        await self._ensure_user_profile_and_account_id(caller)
         links_res = await self.db.execute(
             select(GuardianLink).where(
                 or_(

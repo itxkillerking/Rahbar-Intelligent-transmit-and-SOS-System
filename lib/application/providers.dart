@@ -224,7 +224,17 @@ final activeOfflinePackageResolverProvider =
     try {
       final saved = ref.read(offlineMapControllerProvider).savedPackages;
       if (saved.isEmpty) return null;
+      final routingReady = saved.where((pkg) => pkg.hasRoutingData).toList();
       if (fix != null) {
+        for (final pkg in routingReady) {
+          final spec = pkg.spec;
+          if (fix.latitude >= spec.minLat &&
+              fix.latitude <= spec.maxLat &&
+              fix.longitude >= spec.minLng &&
+              fix.longitude <= spec.maxLng) {
+            return spec.id;
+          }
+        }
         for (final pkg in saved) {
           final spec = pkg.spec;
           if (fix.latitude >= spec.minLat &&
@@ -235,7 +245,9 @@ final activeOfflinePackageResolverProvider =
           }
         }
       }
-      return saved.first.spec.id;
+      return routingReady.isNotEmpty
+          ? routingReady.first.spec.id
+          : saved.first.spec.id;
     } catch (_) {
       return null;
     }

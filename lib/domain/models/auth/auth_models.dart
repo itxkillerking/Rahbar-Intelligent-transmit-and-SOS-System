@@ -69,6 +69,7 @@ class TokenRefreshResponse {
 
 class UserProfile {
   final String? id;
+  final String? rahbarAccountNumber;
   final String phoneNumber;
   final bool phoneVerified;
   final bool profileCompleted;
@@ -94,6 +95,7 @@ class UserProfile {
 
   UserProfile({
     this.id,
+    this.rahbarAccountNumber,
     required this.phoneNumber,
     required this.phoneVerified,
     required this.profileCompleted,
@@ -119,6 +121,9 @@ class UserProfile {
   factory UserProfile.fromJson(Map<String, dynamic> json) {
     return UserProfile(
       id: json['id']?.toString(),
+      rahbarAccountNumber:
+          (json['rahbar_account_number'] ?? json['rahbar_account_id'])
+              ?.toString(),
       phoneNumber: json['phone_number'],
       phoneVerified: json['phone_verified'],
       profileCompleted: json['profile_completed'],
@@ -145,6 +150,8 @@ class UserProfile {
   Map<String, dynamic> toJson() {
     return {
       if (id != null) 'id': id,
+      if (rahbarAccountNumber != null)
+        'rahbar_account_number': rahbarAccountNumber,
       'phone_number': phoneNumber,
       'phone_verified': phoneVerified,
       'profile_completed': profileCompleted,

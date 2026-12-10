@@ -33,16 +33,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final emergencyState = ref.watch(emergencyControllerProvider);
-    final telemetryState = ref.watch(telemetryControllerProvider);
-    final guardianState = ref.watch(guardianControllerProvider);
+    final activeEmergencyStatus = ref.watch(
+      emergencyControllerProvider.select((s) => s.activeEmergency?.status),
+    );
+    final networkStatus = ref.watch(
+      telemetryControllerProvider.select((s) => s.networkStatus),
+    );
+    final liveShareEnabled = ref.watch(
+      guardianControllerProvider.select((s) => s.liveShareEnabled),
+    );
     final isUrdu = ref.watch(localeProvider);
     final audioState = ref.watch(audioCaptureControllerProvider);
 
-    final isEmergencyActive = emergencyState.activeEmergency != null &&
-        emergencyState.activeEmergency!.status != EmergencyStatus.resolved;
-    final currentStatus =
-        emergencyState.activeEmergency?.status ?? EmergencyStatus.idle;
+    final isEmergencyActive = activeEmergencyStatus != null &&
+        activeEmergencyStatus != EmergencyStatus.resolved;
+    final currentStatus = activeEmergencyStatus ?? EmergencyStatus.idle;
 
     // Bottom padding accounts for the floating nav bar (approx 80px) + some safe area
     final bottomPadding = MediaQuery.of(context).padding.bottom + 100.0;
@@ -55,8 +60,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _buildHeader(isEmergencyActive, telemetryState.networkStatus),
-            if (telemetryState.networkStatus == NetworkStatus.offline)
+            _buildHeader(isEmergencyActive, networkStatus),
+            if (networkStatus == NetworkStatus.offline)
               Container(
                 padding: const EdgeInsets.symmetric(
                     horizontal: AppTheme.spacingMedium,
@@ -121,7 +126,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
                   _buildLiveTrackingShareCard(
                     context: context,
-                    guardianState: guardianState,
+                    isLiveShareEnabled: liveShareEnabled,
                     isEmergencyActive: isEmergencyActive,
                     isUrdu: isUrdu,
                   ),
@@ -546,11 +551,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   Widget _buildLiveTrackingShareCard({
     required BuildContext context,
-    required GuardianState guardianState,
+    required bool isLiveShareEnabled,
     required bool isEmergencyActive,
     required bool isUrdu,
   }) {
-    final bool isEnabled = guardianState.liveShareEnabled;
+    final bool isEnabled = isLiveShareEnabled;
     final Color accentColor = isEmergencyActive
         ? AppTheme.primaryColor
         : (isEnabled ? AppTheme.pakistanGreen : AppTheme.warningColor);

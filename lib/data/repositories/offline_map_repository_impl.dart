@@ -190,6 +190,8 @@ class OfflineMapRepositoryImpl implements OfflineMapRepository {
     final catalogue = getCatalogue();
 
     bool hasStylePack = false;
+    bool tileStoreReadSucceeded = false;
+    bool nativeReadSucceeded = false;
     final tileRegionsById = <String, ({int count, int sizeBytes})>{};
 
     try {
@@ -198,8 +200,10 @@ class OfflineMapRepositoryImpl implements OfflineMapRepository {
       hasStylePack = stylePacks.any((s) => s.styleURI == _styleUri);
 
       final regions = await stores.tileStore.allTileRegions();
+      tileStoreReadSucceeded = true;
       for (final region in regions) {
-        tileRegionsById[region.id] = (
+        final key = region.id.trim().toLowerCase();
+        tileRegionsById[key] = (
           count: region.completedResourceCount,
           sizeBytes: region.completedResourceSize,
         );
@@ -214,6 +218,7 @@ class OfflineMapRepositoryImpl implements OfflineMapRepository {
         'listRoutingRegions',
       );
       if (nativeRegions != null) {
+        nativeReadSucceeded = true;
         for (final item in nativeRegions) {
           if (item is Map) {
             final id = item['regionId'] as String?;
@@ -221,8 +226,13 @@ class OfflineMapRepositoryImpl implements OfflineMapRepository {
                 (item['completedResourceCount'] as num?)?.toInt() ?? 0;
             final size =
                 (item['completedResourceSize'] as num?)?.toInt() ?? 0;
-            if (id != null && !tileRegionsById.containsKey(id)) {
-              tileRegionsById[id] = (count: count, sizeBytes: size);
+            if (id != null) {
+              final key = id.trim().toLowerCase();
+              final existing = tileRegionsById[key];
+              if (existing == null ||
+                  (existing.count == 0 && existing.sizeBytes == 0)) {
+                tileRegionsById[key] = (count: count, sizeBytes: size);
+              }
             }
           }
         }
@@ -231,11 +241,22 @@ class OfflineMapRepositoryImpl implements OfflineMapRepository {
       debugPrint('Native listRoutingRegions check skipped: $e');
     }
 
+    if (!tileStoreReadSucceeded && !nativeReadSucceeded) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        return decodeCachedPackagesFromPrefs(prefs);
+      } catch (_) {}
+    }
+
     final packages = catalogue.map((spec) {
-      final mapInfo = tileRegionsById[spec.mapRegionId];
-      final routingInfo = tileRegionsById[spec.routingRegionId];
-      final hasMapTiles = mapInfo != null && mapInfo.count > 0;
-      final hasRoutingData = routingInfo != null && routingInfo.count > 0;
+      final mapInfo = tileRegionsById[spec.mapRegionId.trim().toLowerCase()];
+      final routingInfo =
+          tileRegionsById[spec.routingRegionId.trim().toLowerCase()];
+      final hasMapTiles =
+          mapInfo != null && (mapInfo.count > 0 || mapInfo.sizeBytes > 0);
+      final hasRoutingData =
+          routingInfo != null &&
+          (routingInfo.count > 0 || routingInfo.sizeBytes > 0);
 
       return OfflineMapPackage(
         spec: spec,
@@ -245,7 +266,7 @@ class OfflineMapRepositoryImpl implements OfflineMapRepository {
         actualMapBytes: hasMapTiles ? mapInfo.sizeBytes : 0,
         actualRoutingBytes: hasRoutingData ? routingInfo.sizeBytes : 0,
         lastUpdatedUtc: (hasMapTiles || hasRoutingData)
-            ? timestamps[spec.id]
+            ? (timestamps[spec.id] ?? DateTime.now().toUtc())
             : null,
       );
     }).toList();

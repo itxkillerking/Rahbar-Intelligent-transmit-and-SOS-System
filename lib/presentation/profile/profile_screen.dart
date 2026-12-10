@@ -1,8 +1,10 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:rahbar/application/auth/auth_controller.dart';
+import 'package:rahbar/application/guardian_controller.dart';
 import 'package:rahbar/core/theme/app_theme.dart';
 import 'package:rahbar/domain/models/auth/auth_models.dart';
 import 'package:rahbar/presentation/shared/widgets/rahbar_primary_button.dart';
@@ -53,12 +55,17 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     super.initState();
     final profile = ref.read(authControllerProvider).profile;
     _initControllers(profile);
-    
-    if (profile == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (profile == null || (profile.rahbarAccountNumber ?? '').isEmpty) {
         ref.read(authControllerProvider.notifier).loadProfile();
-      });
-    }
+      }
+      final gState = ref.read(guardianControllerProvider);
+      if (gState.overview == null && !gState.isLoading) {
+        ref.read(guardianControllerProvider.notifier).loadOverview();
+      }
+    });
   }
   
   void _initControllers(UserProfile? profile) {
@@ -373,8 +380,27 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     );
   }
 
+  Future<void> _copyRahbarId(String accountId, bool isUrdu) async {
+    if (accountId.trim().isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: accountId));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(AppStrings.get(isUrdu, 'id_copied_notice')),
+        backgroundColor: AppTheme.pakistanGreen,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
   Widget _buildProfileContent(UserProfile profile, AuthStateData authState, {Key? key}) {
     final isUrdu = ref.watch(localeProvider);
+    final guardianAccountId = ref.watch(
+      guardianControllerProvider.select((s) => s.myAccountNumber),
+    );
+    final accountId = (profile.rahbarAccountNumber ?? '').trim().isNotEmpty
+        ? profile.rahbarAccountNumber!.trim()
+        : guardianAccountId.trim();
     
     return SingleChildScrollView(
       key: key,
@@ -429,6 +455,63 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 Text(authState.phoneNumber ?? '', style: AppTheme.captionStyle.copyWith(fontWeight: FontWeight.bold)),
               ],
             ),
+            if (accountId.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: AppTheme.lightGreenSurface,
+                  borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+                  border: Border.all(
+                    color: AppTheme.pakistanGreen.withValues(alpha: 0.25),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          AppStrings.get(isUrdu, 'my_rahbar_id'),
+                          style: AppTheme.captionStyle.copyWith(fontSize: 11.5),
+                        ),
+                        const SizedBox(height: 2),
+                        SelectableText(
+                          accountId,
+                          style: AppTheme.titleStyle.copyWith(
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.8,
+                            color: AppTheme.pakistanGreen,
+                          ),
+                        ),
+                      ],
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => _copyRahbarId(accountId, isUrdu),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.pakistanGreen,
+                        side: BorderSide(
+                          color: AppTheme.pakistanGreen.withValues(alpha: 0.35),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                      ),
+                      icon: const Icon(Icons.copy_rounded, size: 15),
+                      label: Text(
+                        AppStrings.get(isUrdu, 'copy_id'),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             
             const SizedBox(height: AppTheme.spacingLarge),
             
@@ -483,6 +566,11 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     RahbarTextField(controller: _dateOfBirthCtrl, label: 'Date of Birth', hint: 'YYYY-MM-DD'),
                   ]
                 : [
+                    if (accountId.isNotEmpty)
+                      _InfoRow(
+                        label: AppStrings.get(isUrdu, 'my_rahbar_id'),
+                        value: accountId,
+                      ),
                     _InfoRow(label: 'Full Name', value: profile.fullName ?? AppStrings.get(isUrdu, 'not_provided')),
                     _InfoRow(label: 'Username', value: profile.username ?? AppStrings.get(isUrdu, 'not_provided')),
                     _InfoRow(label: 'CNIC', value: _maskCnic(profile.cnic)),
