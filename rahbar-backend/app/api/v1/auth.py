@@ -126,23 +126,18 @@ if settings.APP_ENV.strip() in ["development", "staging"] and settings.SMS_PROVI
     async def get_dev_otp(phone_number: str):
         """DEVELOPMENT ONLY — NEVER ENABLE IN PRODUCTION."""
         from app.schemas.validators import PhoneMixin
-        # Quick normalization
-        class PhoneNormalizer(PhoneMixin): pass
+        from app.infrastructure.sms.dev import derive_dev_otp_redis_key
+        from app.core.redis import redis_client
+
+        class PhoneNormalizer(PhoneMixin):
+            pass
+
         try:
             normalized_phone = PhoneNormalizer(phone_number=phone_number).phone_number
         except Exception:
             raise HTTPException(status_code=422, detail="Invalid phone format")
-            
-        import hmac, hashlib
-        from app.core.redis import redis_client
-        
-        phone_hash = hmac.new(
-            settings.OTP_HMAC_SECRET.encode(),
-            normalized_phone.encode(),
-            hashlib.sha256,
-        ).hexdigest()
-        
-        key = f"rahbar:dev:otp:{phone_hash}"
+
+        key = derive_dev_otp_redis_key(normalized_phone)
         otp = await redis_client.get(key)
         
         if not otp:

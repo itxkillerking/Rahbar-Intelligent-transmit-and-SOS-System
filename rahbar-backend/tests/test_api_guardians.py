@@ -671,14 +671,22 @@ async def test_auto_provision_account_id_and_normalized_lookup():
         )
         return {"user": u, "profile": prof}
 
-    cnic_target = _make_user(
-        phone="+923217776655",
-        account_num="RHB-CNIC12",
-        name="Ayesha Khan",
+    cnic_user = User(
+        id=uuid.uuid4(),
+        phone_number="+923217776655",
+        rahbar_account_number="RHB-CNIC12",
+        phone_verified=True,
+        profile_completed=True,
+        account_status="active",
+    )
+    cnic_profile = UserProfile(
+        id=uuid.uuid4(),
+        user_id=cnic_user.id,
+        full_name="Ayesha Khan",
         cnic="3520212345671",
     )
-    db.users[str(cnic_target["user"].id)] = cnic_target["user"]
-    db.profiles[str(cnic_target["user"].id)] = cnic_target["profile"]
+    db.users[str(cnic_user.id)] = cnic_user
+    db.profiles[str(cnic_user.id)] = cnic_profile
 
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[get_current_user] = lambda: caller
@@ -721,6 +729,38 @@ async def test_auto_provision_account_id_and_normalized_lookup():
                 json={"query_type": "cnic", "query_value": "35202-1234567-1"},
             )
             assert cnic_res.status_code == 200
-            assert cnic_res.json()["target_user_id"] == str(cnic_target["user"].id)
+            assert cnic_res.json()["target_user_id"] == str(cnic_user.id)
+
+            # 5. Alias /invite supports normalized dashed CNIC directly & auto-provisions.
+            inv_res = await ac.post(
+                "/api/v1/guardians/invite",
+                json={
+                    "query_type": "cnic",
+                    "query_value": "35202-1234567-1",
+                    "relationship": "Mother",
+                    "is_primary": True,
+                },
+            )
+            assert inv_res.status_code == 201
+            assert inv_res.json()["guardian_user_id"] == str(cnic_user.id)
+
+            # 6. Alias /emergency-contacts supports POST, GET, and DELETE cleanly.
+            create_ec = await ac.post(
+                "/api/v1/guardians/emergency-contacts",
+                json={
+                    "name": "Uncle Raza",
+                    "phone_number": "03001112233",
+                    "relationship": "Uncle",
+                },
+            )
+            assert create_ec.status_code == 201
+            ec_id = create_ec.json()["id"]
+
+            list_ec = await ac.get("/api/v1/guardians/emergency-contacts")
+            assert list_ec.status_code == 200
+            assert any(item["id"] == ec_id for item in list_ec.json())
+
+            del_ec = await ac.delete(f"/api/v1/guardians/emergency-contacts/{ec_id}")
+            assert del_ec.status_code == 204
     finally:
         app.dependency_overrides.clear()

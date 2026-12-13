@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 GuardianLookupQueryType = Literal["account_number", "phone", "cnic"]
@@ -39,7 +39,15 @@ class GuardianLookupPreview(BaseModel):
 class GuardianInviteCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    guardian_user_id: UUID
+    guardian_user_id: Optional[UUID] = None
+    target_user_id: Optional[UUID] = None
+    query_type: Optional[GuardianLookupQueryType] = None
+    query_value: Optional[str] = Field(default=None, max_length=64)
+    account_number: Optional[str] = Field(default=None, max_length=64)
+    rahbar_account_number: Optional[str] = Field(default=None, max_length=64)
+    phone: Optional[str] = Field(default=None, max_length=64)
+    phone_number: Optional[str] = Field(default=None, max_length=64)
+    cnic: Optional[str] = Field(default=None, max_length=64)
     relationship: str = Field(min_length=1, max_length=64)
     is_primary: bool = False
 
@@ -50,6 +58,29 @@ class GuardianInviteCreate(BaseModel):
         if not cleaned:
             raise ValueError("relationship must not be empty")
         return cleaned
+
+    @model_validator(mode="after")
+    def resolve_target_selector(self) -> "GuardianInviteCreate":
+        if self.guardian_user_id is None and self.target_user_id is not None:
+            self.guardian_user_id = self.target_user_id
+
+        if self.guardian_user_id is None:
+            if self.query_type and self.query_value and self.query_value.strip():
+                self.query_value = self.query_value.strip()
+                return self
+            for q_type, raw_val in (
+                ("account_number", self.rahbar_account_number or self.account_number),
+                ("phone", self.phone_number or self.phone),
+                ("cnic", self.cnic),
+            ):
+                if raw_val and raw_val.strip():
+                    self.query_type = q_type  # type: ignore[assignment]
+                    self.query_value = raw_val.strip()
+                    return self
+            raise ValueError(
+                "Provide guardian_user_id or a guardian account_number/phone/cnic"
+            )
+        return self
 
 
 class GuardianRespondRequest(BaseModel):

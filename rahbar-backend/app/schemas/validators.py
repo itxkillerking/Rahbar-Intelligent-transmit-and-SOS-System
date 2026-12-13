@@ -1,6 +1,20 @@
-﻿import re
+import re
 from typing import Annotated
 from pydantic import StringConstraints, field_validator, BaseModel, EmailStr
+
+def normalize_pakistani_phone(value: str) -> str:
+    raw = (value or "").strip()
+    cleaned = re.sub(r"[\s\-().]+", "", raw)
+    if cleaned.startswith("00") and len(cleaned) > 4:
+        cleaned = "+" + cleaned[2:]
+    if cleaned.startswith("03") and len(cleaned) == 11 and cleaned.isdigit():
+        cleaned = "+92" + cleaned[1:]
+    elif cleaned.startswith("923") and len(cleaned) == 12 and cleaned.isdigit():
+        cleaned = "+" + cleaned
+    elif cleaned.startswith("3") and len(cleaned) == 10 and cleaned.isdigit():
+        cleaned = "+92" + cleaned
+    return cleaned
+
 
 class PhoneMixin(BaseModel):
     phone_number: str
@@ -8,12 +22,7 @@ class PhoneMixin(BaseModel):
     @field_validator("phone_number")
     @classmethod
     def validate_phone(cls, v: str) -> str:
-        # Strip all whitespaces
-        v = re.sub(r'\s+', '', v)
-        # Normalize local Pakistani numbers (e.g., 03001234567 -> +923001234567)
-        if v.startswith("03") and len(v) == 11:
-            v = "+92" + v[1:]
-        
+        v = normalize_pakistani_phone(v)
         # Check basic E.164 format
         if not re.match(r'^\+[1-9]\d{1,14}$', v):
             raise ValueError("Phone number must be in valid E.164 format (e.g. +923001234567)")

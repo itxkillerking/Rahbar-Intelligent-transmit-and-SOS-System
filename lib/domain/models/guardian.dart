@@ -164,6 +164,25 @@ class GuardianLinkItem {
           : null,
     );
   }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'requester_user_id': requesterUserId,
+      'guardian_user_id': guardianUserId,
+      'counterpart_user_id': counterpartUserId,
+      'counterpart_display_name': counterpartName,
+      'counterpart_rahbar_account_number': counterpartAccountNumber,
+      'counterpart_masked_phone': maskedPhone,
+      if (smsPhoneNumber != null) 'sms_phone_number': smsPhoneNumber,
+      'relationship': relationship,
+      'status': status.apiValue,
+      'is_primary': isPrimary,
+      'created_at': createdAt.toUtc().toIso8601String(),
+      if (respondedAt != null)
+        'responded_at': respondedAt!.toUtc().toIso8601String(),
+    };
+  }
 }
 
 class NonRahbarEmergencyContact {
@@ -189,6 +208,16 @@ class NonRahbarEmergencyContact {
       relationship: (json['relationship'] ?? '').toString(),
       createdAt: DateTime.parse(json['created_at'] as String).toUtc(),
     );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'name': name,
+      'phone_number': phoneNumber,
+      'relationship': relationship,
+      'created_at': createdAt.toUtc().toIso8601String(),
+    };
   }
 }
 
@@ -252,6 +281,20 @@ class GuardianNetworkOverview {
       watchedWards: parseLinks(json['watched_wards']),
       emergencyContacts: contacts,
     );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'rahbar_account_number': myAccountNumber,
+      'live_share_enabled': liveShareEnabled,
+      'my_guardians': myGuardians.map((g) => g.toJson()).toList(growable: false),
+      'incoming_requests':
+          incomingRequests.map((g) => g.toJson()).toList(growable: false),
+      'watched_wards':
+          watchedWards.map((g) => g.toJson()).toList(growable: false),
+      'emergency_contacts':
+          emergencyContacts.map((c) => c.toJson()).toList(growable: false),
+    };
   }
 }
 

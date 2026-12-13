@@ -714,7 +714,7 @@ class _OfflineMapsScreenState extends ConsumerState<OfflineMapsScreen> {
           ),
           const SizedBox(height: 2),
           Text(
-            pkg.spec.province,
+            '${pkg.spec.province} • Zoom ${pkg.spec.minZoom}–${pkg.spec.maxZoom}',
             style: AppTheme.captionStyle.copyWith(fontSize: 12),
           ),
           const SizedBox(height: 6),

@@ -3,7 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:logger/logger.dart';
 import 'package:rahbar/application/auth/auth_controller.dart';
+import 'package:rahbar/core/network/api_client.dart';
 import 'package:rahbar/data/repositories/auth_repository.dart';
 import 'package:rahbar/data/storage/token_storage.dart';
 import 'package:rahbar/domain/models/auth/auth_models.dart';
@@ -181,5 +185,98 @@ void main() {
 
     expect(controller.state.status, AuthState.unauthenticated);
     verify(() => mockStorage.clearTokens()).called(1);
+  });
+
+  test('AuthRepository normalizes phone to E.164 and URL-encodes dev OTP path',
+      () async {
+    final recordedRequests = <http.Request>[];
+    final mockClient = MockClient((request) async {
+      recordedRequests.add(request);
+      if (request.url.path.endsWith('/auth/request-otp')) {
+        return http.Response(jsonEncode({'message': 'OTP sent'}), 200);
+      }
+      if (request.url.path.contains('/auth/dev/otp/')) {
+        return http.Response(jsonEncode({'otp': '654321'}), 200);
+      }
+      if (request.url.path.endsWith('/auth/verify-otp')) {
+        return http.Response(
+          jsonEncode({
+            'access_token': 'acc-tok',
+            'refresh_token': 'ref-tok',
+            'token_type': 'bearer',
+            'is_new_user': false,
+            'profile_completed': true,
+            'next_step': 'home',
+          }),
+          200,
+        );
+      }
+      return http.Response('Not found', 404);
+    });
+
+    final apiClient = ApiClient(
+      tokenStorage: mockStorage,
+      logger: Logger(level: Level.off),
+      client: mockClient,
+    );
+    final repo = AuthRepository(
+      apiClient: apiClient,
+      tokenStorage: mockStorage,
+    );
+
+    await repo.requestOtp('0300-1234567');
+    final devOtp = await repo.getDevOtp('0300 1234567');
+    final verifyResp = await repo.verifyOtp('03001234567', '654321');
+
+    expect(devOtp, '654321');
+    expect(verifyResp.nextStep, 'home');
+    expect(recordedRequests, hasLength(3));
+
+    final reqBody =
+        jsonDecode(recordedRequests[0].body) as Map<String, dynamic>;
+    expect(reqBody['phone_number'], '+923001234567');
+
+    expect(
+      recordedRequests[1].url.toString(),
+      endsWith('/api/v1/auth/dev/otp/%2B923001234567'),
+    );
+
+    final verifyBody =
+        jsonDecode(recordedRequests[2].body) as Map<String, dynamic>;
+    expect(verifyBody['phone_number'], '+923001234567');
+    expect(verifyBody['otp'], '654321');
+  });
+
+  test('verifyOtp surfaces backend JSON detail and HTTP/client errors without masking',
+      () async {
+    when(() => mockRepository.requestOtp('03001234567')).thenAnswer(
+      (_) async => OtpRequestResponse(
+        message: 'OTP sent',
+        expiresIn: 300,
+        resendAfter: 60,
+      ),
+    );
+    await controller.requestOtp('03001234567');
+
+    when(() => mockRepository.verifyOtp('03001234567', '111111')).thenThrow(
+      ApiException(400, '{"detail":"OTP locked"}'),
+    );
+    await controller.verifyOtp('111111');
+    expect(controller.state.errorMessage, 'OTP locked');
+
+    when(() => mockRepository.verifyOtp('03001234567', '222222')).thenThrow(
+      ApiException(502, 'Bad Gateway'),
+    );
+    await controller.verifyOtp('222222');
+    expect(controller.state.errorMessage, 'Server error (502). Please try again.');
+
+    when(() => mockRepository.verifyOtp('03001234567', '333333')).thenThrow(
+      http.ClientException('Connection reset by peer'),
+    );
+    await controller.verifyOtp('333333');
+    expect(
+      controller.state.errorMessage,
+      'Unable to verify OTP right now. Check your connection and try again.',
+    );
   });
 }

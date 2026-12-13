@@ -300,23 +300,40 @@ class OfflineMapController extends StateNotifier<OfflineMapState> {
               );
             } else if (progress.stage == OfflineDownloadStage.failed) {
               state = state.copyWith(
-                errorMessage:
-                    progress.errorMessage ?? 'Offline package download failed.',
+                errorMessage: _formatDownloadFailure(
+                  progress.errorMessage ?? 'Offline package download failed.',
+                ),
               );
             }
           },
           onError: (Object err) {
+            final friendly = _formatDownloadFailure(err.toString());
             state = state.copyWith(
               activeDownload: OfflineDownloadProgress(
                 packageId: spec.id,
                 stage: OfflineDownloadStage.failed,
                 isUpdate: isUpdate,
-                errorMessage: err.toString(),
+                errorMessage: friendly,
               ),
-              errorMessage: err.toString(),
+              errorMessage: friendly,
             );
           },
         );
+  }
+
+  String _formatDownloadFailure(String raw) {
+    final lower = raw.toLowerCase();
+    if (lower.contains('750') ||
+        lower.contains('tile limit') ||
+        lower.contains('tile count') ||
+        lower.contains('tilecount') ||
+        lower.contains('limitexceeded') ||
+        lower.contains('limit_exceeded') ||
+        lower.contains('tileregionerror') ||
+        lower.contains('quota')) {
+      return 'Offline tile pack limit (750 tiles) reached on this device. Please delete an unused offline map region and try again.';
+    }
+    return raw;
   }
 
   Future<void> cancelDownload() async {

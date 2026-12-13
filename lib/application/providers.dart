@@ -21,6 +21,7 @@ import '../data/services/mapbox_directions_service.dart';
 import '../data/services/mapbox_reverse_geocoding_service.dart';
 import '../data/services/offline_pakistan_gazetteer.dart';
 import '../data/services/offline_sms_gateway.dart';
+import '../data/services/guardian_local_cache.dart';
 import '../data/services/offline_sms_recipient_cache.dart';
 import '../data/storage/token_storage.dart';
 import '../domain/models/location_fix.dart';
@@ -172,6 +173,34 @@ final offlineSmsGatewayProvider = Provider<OfflineSmsGateway>((ref) {
 final offlineSmsRecipientCacheProvider =
     Provider<OfflineSmsRecipientCache>((ref) {
   return PrefsOfflineSmsRecipientCache();
+});
+
+final guardianLocalCacheProvider = Provider<GuardianLocalCache>((ref) {
+  return PrefsGuardianLocalCache(
+    scopeResolver: () async {
+      if (ref.exists(authControllerProvider)) {
+        try {
+          final authState = ref.read(authControllerProvider);
+          final profileId = authState.profile?.id?.trim();
+          if (profileId != null && profileId.isNotEmpty) {
+            return profileId;
+          }
+          final phone = authState.profile?.phoneNumber ?? authState.phoneNumber;
+          if (phone != null && phone.trim().isNotEmpty) {
+            return phone.trim();
+          }
+        } catch (_) {}
+      }
+      try {
+        return await ref.read(trackingOwnerIdResolverProvider)().timeout(
+          const Duration(milliseconds: 50),
+          onTimeout: () => 'local_anonymous',
+        );
+      } catch (_) {
+        return 'local_anonymous';
+      }
+    },
+  );
 });
 
 final syncWorkerProvider = Provider<SyncWorker>((ref) {

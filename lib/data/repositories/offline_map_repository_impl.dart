@@ -46,6 +46,22 @@ class OfflineMapRepositoryImpl implements OfflineMapRepository {
   @override
   bool hasValidAccessToken() => _mapboxAccessToken.isNotEmpty;
 
+  static String describeDownloadError(Object error) {
+    final raw = error.toString();
+    final lower = raw.toLowerCase();
+    if (lower.contains('750') ||
+        lower.contains('tile limit') ||
+        lower.contains('tile count') ||
+        lower.contains('tilecount') ||
+        lower.contains('limitexceeded') ||
+        lower.contains('limit_exceeded') ||
+        lower.contains('tileregionerror') ||
+        lower.contains('quota')) {
+      return 'Mapbox offline tile limit (750 tiles) reached on this device. Please delete an unused offline map region and try again.';
+    }
+    return raw;
+  }
+
   Future<({OfflineManager offlineManager, TileStore tileStore})>
   _ensureStores() async {
     final offlineManager = _offlineManager ?? await OfflineManager.create();
@@ -640,7 +656,7 @@ class OfflineMapRepositoryImpl implements OfflineMapRepository {
             mapTilesProgress: mapProg,
             routingProgress: routingProg,
             isUpdate: isUpdate,
-            errorMessage: e.message ?? e.code,
+            errorMessage: describeDownloadError(e.message ?? e.code),
           ),
         );
       }
@@ -665,7 +681,7 @@ class OfflineMapRepositoryImpl implements OfflineMapRepository {
             mapTilesProgress: mapProg,
             routingProgress: routingProg,
             isUpdate: isUpdate,
-            errorMessage: e.toString(),
+            errorMessage: describeDownloadError(e),
           ),
         );
       }

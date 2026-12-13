@@ -39,6 +39,13 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(_checkSmsPermissions());
+      if (ref.exists(authControllerProvider)) {
+        final authState = ref.read(authControllerProvider);
+        if ((authState.profile?.rahbarAccountNumber ?? '').trim().isEmpty &&
+            authState.status == AuthState.authenticated) {
+          unawaited(ref.read(authControllerProvider.notifier).loadProfile());
+        }
+      }
       final gState = ref.read(guardianControllerProvider);
       if (gState.overview == null && !gState.isLoading) {
         unawaited(ref.read(guardianControllerProvider.notifier).loadOverview());
@@ -155,7 +162,12 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
                     _buildOfflineSmsPermissionCard(isUrdu),
                     if (guardianState.error != null) ...[
                       const SizedBox(height: AppTheme.spacingSmall),
-                      _buildErrorBanner(guardianState.error!, isUrdu, notifier),
+                      _buildErrorBanner(
+                        guardianState.error!,
+                        isOfflineNotice: guardianState.isOfflineNotice,
+                        isUrdu: isUrdu,
+                        notifier: notifier,
+                      ),
                     ],
                     const SizedBox(height: AppTheme.spacingMedium),
                     _buildTabSwitcher(guardianState, isUrdu),
@@ -357,25 +369,29 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
   }
 
   Widget _buildErrorBanner(
-    String message,
-    bool isUrdu,
-    GuardianController notifier,
-  ) {
+    String message, {
+    required bool isOfflineNotice,
+    required bool isUrdu,
+    required GuardianController notifier,
+  }) {
+    final accent = isOfflineNotice ? AppTheme.warningColor : AppTheme.errorColor;
+    final icon =
+        isOfflineNotice ? Icons.cloud_off_rounded : Icons.error_outline_rounded;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: AppTheme.errorColor.withValues(alpha: 0.08),
+        color: accent.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
         border: Border.all(
-          color: AppTheme.errorColor.withValues(alpha: 0.25),
+          color: accent.withValues(alpha: 0.3),
         ),
       ),
       child: Row(
         children: [
-          const Icon(
-            Icons.error_outline_rounded,
+          Icon(
+            icon,
             size: 18,
-            color: AppTheme.errorColor,
+            color: accent,
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -1243,7 +1259,7 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
   }
 }
 
-class _AddEmergencyContactSheet extends StatefulWidget {
+class _AddEmergencyContactSheet extends ConsumerStatefulWidget {
   final bool isUrdu;
   final GuardianController notifier;
 
@@ -1253,15 +1269,17 @@ class _AddEmergencyContactSheet extends StatefulWidget {
   });
 
   @override
-  State<_AddEmergencyContactSheet> createState() =>
+  ConsumerState<_AddEmergencyContactSheet> createState() =>
       _AddEmergencyContactSheetState();
 }
 
-class _AddEmergencyContactSheetState extends State<_AddEmergencyContactSheet> {
+class _AddEmergencyContactSheetState
+    extends ConsumerState<_AddEmergencyContactSheet> {
   late final TextEditingController _nameController;
   late final TextEditingController _phoneController;
   late final TextEditingController _relationController;
   bool _isSaving = false;
+  String? _inlineError;
 
   @override
   void initState() {
@@ -1285,16 +1303,25 @@ class _AddEmergencyContactSheetState extends State<_AddEmergencyContactSheet> {
     final relation = _relationController.text.trim();
     if (name.isEmpty || phone.isEmpty || relation.isEmpty || _isSaving) return;
 
-    setState(() => _isSaving = true);
+    setState(() {
+      _isSaving = true;
+      _inlineError = null;
+    });
     final ok = await widget.notifier.addEmergencyContact(
       name: name,
       phoneNumber: phone,
       relationship: relation,
     );
     if (!mounted) return;
-    setState(() => _isSaving = false);
     if (ok) {
+      setState(() => _isSaving = false);
       Navigator.of(context).pop();
+    } else {
+      final err = ref.read(guardianControllerProvider).error;
+      setState(() {
+        _isSaving = false;
+        _inlineError = err;
+      });
     }
   }
 
@@ -1347,6 +1374,16 @@ class _AddEmergencyContactSheetState extends State<_AddEmergencyContactSheet> {
                 border: const OutlineInputBorder(),
               ),
             ),
+            if (_inlineError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _inlineError!,
+                style: const TextStyle(
+                  color: AppTheme.errorColor,
+                  fontSize: 12,
+                ),
+              ),
+            ],
             const SizedBox(height: 16),
             Row(
               children: [

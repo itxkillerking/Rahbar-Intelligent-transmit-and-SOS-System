@@ -34,11 +34,14 @@ class HttpGuardianRepository implements GuardianRepository {
     required String queryType,
     required String queryValue,
   }) async {
+    final cleanedValue = queryType == 'account_number'
+        ? queryValue.trim().toUpperCase()
+        : queryValue.trim();
     final response = await _apiClient.post(
       '/guardians/lookup',
       body: <String, dynamic>{
         'query_type': queryType,
-        'query_value': queryValue,
+        'query_value': cleanedValue,
       },
     );
     final map = _decodeJsonMap(response, expectedCodes: const {200});
@@ -159,6 +162,17 @@ class HttpGuardianRepository implements GuardianRepository {
         final detail = decoded['detail'];
         if (detail is String && detail.trim().isNotEmpty) {
           return detail.trim();
+        }
+        if (detail is List && detail.isNotEmpty) {
+          final messages = detail
+              .whereType<Map<String, dynamic>>()
+              .map((item) => item['msg']?.toString() ?? '')
+              .map((msg) => msg.replaceFirst(RegExp(r'^Value error,\s*'), '').trim())
+              .where((msg) => msg.isNotEmpty)
+              .toList(growable: false);
+          if (messages.isNotEmpty) {
+            return messages.join('; ');
+          }
         }
         final message = decoded['message'];
         if (message is String && message.trim().isNotEmpty) {

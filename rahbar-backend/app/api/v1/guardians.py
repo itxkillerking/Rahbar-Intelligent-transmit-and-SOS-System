@@ -46,6 +46,11 @@ async def lookup_guardian_candidate(
     response_model=GuardianLinkResponse,
     status_code=status.HTTP_201_CREATED,
 )
+@router.post(
+    "/invite",
+    response_model=GuardianLinkResponse,
+    status_code=status.HTTP_201_CREATED,
+)
 async def send_guardian_request(
     payload: GuardianInviteCreate,
     current_user: User = Depends(get_current_user),
@@ -54,6 +59,8 @@ async def send_guardian_request(
     return await GuardianService(db).send_invite(
         caller=current_user,
         guardian_user_id=payload.guardian_user_id,
+        query_type=payload.query_type,
+        query_value=payload.query_value,
         relationship=payload.relationship,
         is_primary=payload.is_primary,
     )
@@ -84,6 +91,7 @@ async def revoke_guardian_link(
 
 
 @router.get("/contacts", response_model=list[EmergencyContactResponse])
+@router.get("/emergency-contacts", response_model=list[EmergencyContactResponse])
 async def list_emergency_contacts(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -96,6 +104,11 @@ async def list_emergency_contacts(
     response_model=EmergencyContactResponse,
     status_code=status.HTTP_201_CREATED,
 )
+@router.post(
+    "/emergency-contacts",
+    response_model=EmergencyContactResponse,
+    status_code=status.HTTP_201_CREATED,
+)
 async def create_emergency_contact(
     payload: EmergencyContactCreate,
     current_user: User = Depends(get_current_user),
@@ -105,6 +118,7 @@ async def create_emergency_contact(
 
 
 @router.delete("/contacts/{contact_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/emergency-contacts/{contact_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_emergency_contact(
     contact_id: UUID,
     current_user: User = Depends(get_current_user),

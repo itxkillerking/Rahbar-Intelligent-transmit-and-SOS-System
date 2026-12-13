@@ -33,6 +33,7 @@ class _OtpCodeInputState extends State<OtpCodeInput> {
   }
 
   void _onFocusChange() {
+    if (!mounted) return;
     setState(() {}); // trigger rebuild to show/hide focus border
   }
 
@@ -45,23 +46,26 @@ class _OtpCodeInputState extends State<OtpCodeInput> {
   }
 
   void _onControllerChange() {
+    if (!mounted) return;
     bool needsUpdate = false;
     if (_currentValue != widget.controller.text) {
       _currentValue = widget.controller.text;
       widget.onChanged(_currentValue);
       needsUpdate = true;
     }
-    
-    int newCursor = widget.controller.selection.isValid ? widget.controller.selection.baseOffset : _currentValue.length;
+
+    int newCursor = widget.controller.selection.isValid
+        ? widget.controller.selection.baseOffset
+        : _currentValue.length;
     if (newCursor < 0) newCursor = 0;
     if (newCursor > 6) newCursor = 6;
-    
+
     if (_cursorIndex != newCursor) {
       _cursorIndex = newCursor;
       needsUpdate = true;
     }
-    
-    if (needsUpdate) {
+
+    if (needsUpdate && mounted) {
       setState(() {});
     }
   }

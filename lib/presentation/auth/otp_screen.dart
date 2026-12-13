@@ -27,6 +27,7 @@ class _OtpScreenState extends ConsumerState<OtpScreen>
   bool _isFetchingDevOtp = false;
   bool _suppressAutoVerifyOnChange = false;
   String? _lastShakenError;
+  String? _lastAutoSubmittedOtp;
 
   late AnimationController _shakeCtrl;
 
@@ -91,6 +92,7 @@ class _OtpScreenState extends ConsumerState<OtpScreen>
       setState(() {
         _inlineError = null;
         _lastShakenError = null;
+        _lastAutoSubmittedOtp = null;
       });
       _otpController.clear();
     }
@@ -110,9 +112,19 @@ class _OtpScreenState extends ConsumerState<OtpScreen>
 
     try {
       final otp = await ref.read(authRepositoryProvider).getDevOtp(phone);
-      if (!mounted || otp == null || otp.trim().isEmpty) return;
+      if (!mounted) return;
+      if (otp == null || otp.trim().isEmpty) {
+        setState(() => _inlineError = 'Dev OTP expired or unavailable. Tap Resend OTP first.');
+        return;
+      }
 
-      final cleanOtp = otp.trim();
+      final cleanOtp = otp.replaceAll(RegExp(r'[^0-9]'), '');
+      if (cleanOtp.length != 6) {
+        setState(() => _inlineError = 'Dev OTP format invalid.');
+        return;
+      }
+
+      _lastAutoSubmittedOtp = cleanOtp;
       _suppressAutoVerifyOnChange = true;
       _otpController.value = TextEditingValue(
         text: cleanOtp,
@@ -152,7 +164,10 @@ class _OtpScreenState extends ConsumerState<OtpScreen>
 
     // Mask phone number
     String maskedPhone = authState.phoneNumber ?? '';
-    if (maskedPhone.length == 11) {
+    if (maskedPhone.length == 13 && maskedPhone.startsWith('+92')) {
+      maskedPhone =
+          '${maskedPhone.substring(0, 6)}••••${maskedPhone.substring(10)}';
+    } else if (maskedPhone.length == 11) {
       maskedPhone =
           '${maskedPhone.substring(0, 4)}••••${maskedPhone.substring(8)}';
     }
@@ -264,13 +279,18 @@ class _OtpScreenState extends ConsumerState<OtpScreen>
                                 if (displayError != null) {
                                   setState(() => _inlineError = null);
                                 }
+                                if (val.length < 6) {
+                                  _lastAutoSubmittedOtp = null;
+                                }
                                 final currentStatus =
                                     ref.read(authControllerProvider).status;
                                 if (!_suppressAutoVerifyOnChange &&
                                     val.length == 6 &&
+                                    val != _lastAutoSubmittedOtp &&
                                     currentStatus != AuthState.verifyingOtp &&
                                     currentStatus != AuthState.authenticated &&
                                     currentStatus != AuthState.profileRequired) {
+                                  _lastAutoSubmittedOtp = val;
                                   _verify();
                                 }
                               },

@@ -180,17 +180,18 @@ class GuardianService:
             responded_at=link.responded_at,
         )
 
-    async def lookup_user(
+    async def _resolve_lookup_target(
         self,
         caller: User,
-        payload: GuardianLookupRequest,
-    ) -> GuardianLookupPreview:
+        query_type: str,
+        query_value: str,
+    ) -> tuple[User, UserProfile]:
         await self._ensure_user_profile_and_account_id(caller)
         target_user: User | None = None
         target_profile: UserProfile | None = None
 
-        if payload.query_type == "account_number":
-            code = _normalize_account_number(payload.query_value)
+        if query_type == "account_number":
+            code = _normalize_account_number(query_value)
             res = await self.db.execute(
                 select(User).where(
                     User.rahbar_account_number == code,
@@ -199,7 +200,7 @@ class GuardianService:
             )
             target_user = res.scalar_one_or_none()
             if target_user is None:
-                acct_variants = _account_candidates(payload.query_value)
+                acct_variants = _account_candidates(query_value)
                 fallback_res = await self.db.execute(
                     select(User).where(
                         func.upper(func.trim(User.rahbar_account_number)).in_(
@@ -209,8 +210,8 @@ class GuardianService:
                     )
                 )
                 target_user = fallback_res.scalar_one_or_none()
-        elif payload.query_type == "phone":
-            candidates = _normalize_phone_candidates(payload.query_value)
+        elif query_type == "phone":
+            candidates = _normalize_phone_candidates(query_value)
             if candidates:
                 res = await self.db.execute(
                     select(User).where(
@@ -257,8 +258,8 @@ class GuardianService:
                                 )
                             )
                             target_user = user_res.scalar_one_or_none()
-        elif payload.query_type == "cnic":
-            cnic_digits = _normalize_cnic(payload.query_value)
+        elif query_type == "cnic":
+            cnic_digits = _normalize_cnic(query_value)
             if len(cnic_digits) != 13:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -301,7 +302,18 @@ class GuardianService:
             )
 
         target_profile = await self._ensure_user_profile_and_account_id(target_user)
+        return target_user, target_profile
 
+    async def lookup_user(
+        self,
+        caller: User,
+        payload: GuardianLookupRequest,
+    ) -> GuardianLookupPreview:
+        target_user, target_profile = await self._resolve_lookup_target(
+            caller,
+            payload.query_type,
+            payload.query_value,
+        )
         return GuardianLookupPreview(
             target_user_id=target_user.id,
             display_name=resolve_user_display_name(target_user, target_profile),
@@ -313,28 +325,48 @@ class GuardianService:
     async def send_invite(
         self,
         caller: User,
-        guardian_user_id: UUID,
-        relationship: str,
+        guardian_user_id: UUID | None = None,
+        *,
+        query_type: str | None = None,
+        query_value: str | None = None,
+        relationship: str = "",
         is_primary: bool = False,
     ) -> GuardianLinkResponse:
-        if str(guardian_user_id) == str(caller.id):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cannot invite yourself as a guardian",
-            )
+        await self._ensure_user_profile_and_account_id(caller)
+        target_user: User | None = None
 
-        target_res = await self.db.execute(
-            select(User).where(
-                User.id == guardian_user_id,
-                User.account_status == "active",
+        if guardian_user_id is None:
+            if not query_type or not query_value:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Guardian user identifier is required",
+                )
+            target_user, _ = await self._resolve_lookup_target(
+                caller,
+                query_type,
+                query_value,
             )
-        )
-        target_user = target_res.scalar_one_or_none()
-        if target_user is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Guardian user not found",
+            guardian_user_id = target_user.id
+        else:
+            if str(guardian_user_id) == str(caller.id):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cannot invite yourself as a guardian",
+                )
+
+            target_res = await self.db.execute(
+                select(User).where(
+                    User.id == guardian_user_id,
+                    User.account_status == "active",
+                )
             )
+            target_user = target_res.scalar_one_or_none()
+            if target_user is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Guardian user not found",
+                )
+            await self._ensure_user_profile_and_account_id(target_user)
 
         existing_links_res = await self.db.execute(
             select(GuardianLink).where(
@@ -447,6 +479,7 @@ class GuardianService:
         self,
         caller: User,
     ) -> list[EmergencyContactResponse]:
+        await self._ensure_user_profile_and_account_id(caller)
         res = await self.db.execute(
             select(EmergencyContact).where(
                 EmergencyContact.owner_user_id == caller.id
@@ -460,6 +493,7 @@ class GuardianService:
         caller: User,
         payload: EmergencyContactCreate,
     ) -> EmergencyContactResponse:
+        await self._ensure_user_profile_and_account_id(caller)
         existing_res = await self.db.execute(
             select(EmergencyContact).where(
                 EmergencyContact.owner_user_id == caller.id

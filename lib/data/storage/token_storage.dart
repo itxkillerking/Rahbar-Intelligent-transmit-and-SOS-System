@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:rahbar/domain/models/auth/auth_models.dart';
@@ -18,6 +17,9 @@ final tokenStorageProvider = Provider<TokenStorage>((ref) {
 
 class TokenStorage {
   final FlutterSecureStorage _storage;
+  String? _memAccessToken;
+  String? _memRefreshToken;
+  UserProfile? _memProfile;
 
   TokenStorage(this._storage);
 
@@ -68,34 +70,48 @@ class TokenStorage {
     required String accessToken,
     required String refreshToken,
   }) async {
+    _memAccessToken = accessToken;
+    _memRefreshToken = refreshToken;
     try {
       await _storage.write(key: _accessKey, value: accessToken);
       await _storage.write(key: _refreshKey, value: refreshToken);
-    } on PlatformException {
-      // Self-heal if an OS backup/reinstall left an unreadable Keystore alias.
-      await _storage.deleteAll();
-      await _storage.write(key: _accessKey, value: accessToken);
-      await _storage.write(key: _refreshKey, value: refreshToken);
+    } catch (_) {
+      try {
+        await _storage.deleteAll();
+        await _storage.write(key: _accessKey, value: accessToken);
+        await _storage.write(key: _refreshKey, value: refreshToken);
+      } catch (_) {
+        // Keep in-memory session tokens active if Android Keystore fails after reinstall.
+      }
     }
   }
 
   Future<String?> getAccessToken() async {
     try {
-      return await _storage.read(key: _accessKey);
-    } catch (_) {
-      return null;
-    }
+      final val = await _storage.read(key: _accessKey);
+      if (val != null && val.isNotEmpty) {
+        _memAccessToken = val;
+        return val;
+      }
+    } catch (_) {}
+    return _memAccessToken;
   }
 
   Future<String?> getRefreshToken() async {
     try {
-      return await _storage.read(key: _refreshKey);
-    } catch (_) {
-      return null;
-    }
+      final val = await _storage.read(key: _refreshKey);
+      if (val != null && val.isNotEmpty) {
+        _memRefreshToken = val;
+        return val;
+      }
+    } catch (_) {}
+    return _memRefreshToken;
   }
 
   Future<void> clearTokens() async {
+    _memAccessToken = null;
+    _memRefreshToken = null;
+    _memProfile = null;
     try {
       await _storage.delete(key: _accessKey);
       await _storage.delete(key: _refreshKey);
@@ -108,6 +124,7 @@ class TokenStorage {
   }
 
   Future<void> saveCachedProfile(UserProfile profile) async {
+    _memProfile = profile;
     final Map<String, dynamic> data = profile.toJson();
     data.remove('medical_conditions');
     data.remove('disability');
@@ -124,11 +141,11 @@ class TokenStorage {
       final str = await _storage.read(key: _profileKey);
       if (str != null) {
         final Map<String, dynamic> data = jsonDecode(str);
-        return UserProfile.fromJson(data);
+        final prof = UserProfile.fromJson(data);
+        _memProfile = prof;
+        return prof;
       }
-    } catch (_) {
-      return null;
-    }
-    return null;
+    } catch (_) {}
+    return _memProfile;
   }
 }

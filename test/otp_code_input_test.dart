@@ -148,4 +148,65 @@ void main() {
     expect(authController.state.errorMessage, isNull);
     expect(authController.state.status, AuthState.authenticated);
   });
+
+  testWidgets(
+      'Get dev OTP auto-fills boxes once and transitions new user to profileRequired',
+      (WidgetTester tester) async {
+    final mockRepo = _MockOtpAuthRepo();
+    final mockStorage = _MockOtpTokenStorage();
+
+    when(() => mockRepo.requestOtp('03241234040')).thenAnswer(
+      (_) async => OtpRequestResponse(
+        message: 'OTP sent',
+        expiresIn: 300,
+        resendAfter: 60,
+      ),
+    );
+    when(() => mockRepo.getDevOtp('03241234040')).thenAnswer(
+      (_) async => '123456',
+    );
+    when(() => mockRepo.verifyOtp('03241234040', '123456')).thenAnswer(
+      (_) async => TokenResponse(
+        accessToken: 'new-acc-token',
+        refreshToken: 'new-ref-token',
+        tokenType: 'bearer',
+        isNewUser: true,
+        profileCompleted: false,
+        nextStep: 'complete_profile',
+      ),
+    );
+    when(() => mockStorage.saveTokens(
+          accessToken: any(named: 'accessToken'),
+          refreshToken: any(named: 'refreshToken'),
+        )).thenAnswer((_) async {});
+
+    final authController = AuthController(
+      repository: mockRepo,
+      storage: mockStorage,
+    );
+    await authController.requestOtp('03241234040');
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(mockRepo),
+          tokenStorageProvider.overrideWithValue(mockStorage),
+          authControllerProvider.overrideWith((_) => authController),
+        ],
+        child: const MaterialApp(home: Scaffold(body: OtpScreen())),
+      ),
+    );
+    await tester.pump();
+
+    final devOtpBtn = find.text('Get dev OTP (Debug Only)');
+    await tester.ensureVisible(devOtpBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(devOtpBtn);
+    await tester.pumpAndSettle();
+
+    verify(() => mockRepo.getDevOtp('03241234040')).called(1);
+    verify(() => mockRepo.verifyOtp('03241234040', '123456')).called(1);
+    expect(authController.state.errorMessage, isNull);
+    expect(authController.state.status, AuthState.profileRequired);
+  });
 }

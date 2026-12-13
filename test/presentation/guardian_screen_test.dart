@@ -1,7 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rahbar/application/guardian_controller.dart';
 import 'package:rahbar/application/providers.dart';
+import 'package:rahbar/data/services/guardian_local_cache.dart';
 import 'package:rahbar/domain/models/guardian.dart';
 import 'package:rahbar/domain/repositories/guardian_repository.dart';
 import 'package:rahbar/presentation/guardians/guardian_screen.dart';
@@ -257,4 +261,107 @@ void main() {
       expect(find.text('View Live Map'), findsWidgets);
     },
   );
+
+  testWidgets(
+    'Offline GuardianScreen shows clean offline notice, cached Account ID, and supports offline Non-RAHBAR add & local- delete without DELETE API call',
+    (WidgetTester tester) async {
+      final offlineRepo = _OfflineFailingGuardianRepository();
+      final cache = InMemoryGuardianLocalCache(activeScope: 'user_a');
+      await cache.save(
+        const GuardianCachedSnapshot(
+          overview: GuardianNetworkOverview(
+            myAccountNumber: 'RHB-CACHED1',
+            liveShareEnabled: true,
+          ),
+        ),
+        scope: 'user_a',
+      );
+      await cache.save(
+        const GuardianCachedSnapshot(
+          overview: GuardianNetworkOverview(
+            myAccountNumber: 'RHB-OTHER2',
+            liveShareEnabled: true,
+          ),
+        ),
+        scope: 'user_b',
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          guardianRepositoryProvider.overrideWithValue(offlineRepo),
+          guardianLocalCacheProvider.overrideWithValue(cache),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: GuardianScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Shows scoped cached Account ID for user_a (never user_b's ID) and clean offline notice
+      expect(find.text('RHB-CACHED1'), findsOneWidget);
+      expect(find.text('RHB-OTHER2'), findsNothing);
+      expect(
+        find.text('Offline — showing cached safety network & SMS contacts.'),
+        findsOneWidget,
+      );
+
+      // Add a Non-RAHBAR contact offline
+      final controller = container.read(guardianControllerProvider.notifier);
+      final added = await controller.addEmergencyContact(
+        name: 'Offline Aunt',
+        phoneNumber: '03001234567',
+        relationship: 'Aunt',
+      );
+      expect(added, isTrue);
+      await tester.pump();
+
+      final contactsAfterAdd =
+          container.read(guardianControllerProvider).emergencyContacts;
+      expect(contactsAfterAdd, hasLength(1));
+      expect(contactsAfterAdd.first.id, startsWith('local-'));
+      expect(find.text('Offline Aunt'), findsOneWidget);
+
+      // Delete unsynced local- contact -> removes locally without calling backend DELETE
+      final deleted = await controller.deleteEmergencyContact(
+        contactsAfterAdd.first.id,
+      );
+      expect(deleted, isTrue);
+      await tester.pump();
+
+      expect(offlineRepo.deleteCalls, 0);
+      expect(
+        container.read(guardianControllerProvider).emergencyContacts,
+        isEmpty,
+      );
+    },
+  );
+}
+
+class _OfflineFailingGuardianRepository extends _WidgetFakeGuardianRepository {
+  int deleteCalls = 0;
+
+  @override
+  Future<GuardianNetworkOverview> fetchOverview() async {
+    throw const SocketException('Failed host lookup');
+  }
+
+  @override
+  Future<NonRahbarEmergencyContact> addEmergencyContact({
+    required String name,
+    required String phoneNumber,
+    required String relationship,
+  }) async {
+    throw const SocketException('Failed host lookup');
+  }
+
+  @override
+  Future<void> deleteEmergencyContact(String contactId) async {
+    deleteCalls += 1;
+    throw const SocketException('Failed host lookup');
+  }
 }

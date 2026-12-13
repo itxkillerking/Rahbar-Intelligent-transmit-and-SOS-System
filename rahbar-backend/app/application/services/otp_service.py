@@ -10,6 +10,7 @@ from app.core.security import generate_secure_otp
 from app.infrastructure.sms.base import SmsService
 from app.application.event_bus.dispatcher import dispatcher
 from app.domain.events.user_events import PhoneOtpRequested, PhoneOtpSent
+from app.schemas.validators import normalize_pakistani_phone
 
 from app.core.exceptions import (
     RahbarException,
@@ -26,9 +27,10 @@ class OTPService:
 
     def _get_phone_key(self, phone_number: str) -> str:
         """Derives a stable, opaque key for Redis so raw phone numbers aren't stored in keys."""
+        canonical = normalize_pakistani_phone(phone_number)
         return hmac.new(
             settings.OTP_HMAC_SECRET.encode(),
-            phone_number.encode(),
+            canonical.encode(),
             hashlib.sha256,
         ).hexdigest()
 
@@ -42,6 +44,7 @@ class OTPService:
 
     async def request_otp(self, phone_number: str) -> None:
         """Generates, securely stores, and sends an OTP."""
+        phone_number = normalize_pakistani_phone(phone_number)
         phone_key = self._get_phone_key(phone_number)
         
         # 1. Rate Limit Check (3 per 5 minutes)
@@ -93,6 +96,8 @@ class OTPService:
 
     async def verify_otp(self, phone_number: str, raw_otp: str) -> bool:
         """Verifies an OTP, blocks after too many wrong attempts, and guarantees single-use."""
+        phone_number = normalize_pakistani_phone(phone_number)
+        clean_otp = (raw_otp or "").strip()
         phone_key = self._get_phone_key(phone_number)
         hash_key = f"rahbar:otp:{phone_key}:hash"
         attempts_key = f"rahbar:otp:{phone_key}:attempts"
@@ -101,7 +106,7 @@ class OTPService:
         if not stored_hash:
             return False
 
-        candidate_hash = self._hash_otp(raw_otp)
+        candidate_hash = self._hash_otp(clean_otp)
 
         # Constant time comparison
         if not secrets.compare_digest(stored_hash, candidate_hash):

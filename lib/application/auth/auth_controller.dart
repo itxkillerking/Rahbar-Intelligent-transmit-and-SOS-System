@@ -1,5 +1,10 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:rahbar/core/network/api_client.dart';
 import 'package:rahbar/data/repositories/auth_repository.dart';
 import 'package:rahbar/data/storage/token_storage.dart';
 import 'package:rahbar/domain/models/auth/auth_models.dart';
@@ -141,27 +146,24 @@ class AuthController extends StateNotifier<AuthStateData> {
   }
 
   Future<void> requestOtp(String phoneNumber) async {
+    final trimmedPhone = phoneNumber.trim();
     state = state.copyWith(
       status: AuthState.requestingOtp,
-      phoneNumber: phoneNumber,
+      phoneNumber: trimmedPhone,
       errorMessage: null,
     );
     try {
-      await repository.requestOtp(phoneNumber);
+      await repository.requestOtp(trimmedPhone);
       state = state.copyWith(
         status: AuthState.otpRequested,
-        phoneNumber: phoneNumber,
+        phoneNumber: trimmedPhone,
       );
     } catch (e) {
-      String msg =
-          'Unable to connect. Check your internet connection and try again.';
-      if (e.toString().contains('429')) {
-        msg = 'Too many requests. Please try again shortly.';
-      } else if (e.toString().contains('422')) {
-        msg = 'Please enter a valid phone number.';
-      } else if (e.toString().contains('503')) {
-        msg = 'OTP service is temporarily unavailable.';
-      }
+      final msg = _extractErrorMessage(
+        e,
+        defaultNetworkMessage:
+            'Unable to connect. Check your internet connection and try again.',
+      );
       state = state.copyWith(
         status: AuthState.unauthenticated,
         errorMessage: msg,
@@ -170,8 +172,9 @@ class AuthController extends StateNotifier<AuthStateData> {
   }
 
   Future<void> verifyOtp(String otp) async {
-    final phone = state.phoneNumber;
-    if (phone == null) return;
+    final rawPhone = state.phoneNumber?.trim();
+    final cleanOtp = otp.trim();
+    if (rawPhone == null || rawPhone.isEmpty) return;
 
     if (_isVerifyingOtp ||
         state.status == AuthState.verifyingOtp ||
@@ -185,13 +188,15 @@ class AuthController extends StateNotifier<AuthStateData> {
     state = state.copyWith(status: AuthState.verifyingOtp, errorMessage: null);
 
     try {
-      final response = await repository.verifyOtp(phone, otp);
+      final response = await repository.verifyOtp(rawPhone, cleanOtp);
       if (epoch != _sessionEpoch) return;
 
-      await storage.saveTokens(
-        accessToken: response.accessToken,
-        refreshToken: response.refreshToken,
-      );
+      try {
+        await storage.saveTokens(
+          accessToken: response.accessToken,
+          refreshToken: response.refreshToken,
+        );
+      } catch (_) {}
       if (epoch != _sessionEpoch) return;
 
       if (response.nextStep == 'complete_profile') {
@@ -207,18 +212,11 @@ class AuthController extends StateNotifier<AuthStateData> {
         return;
       }
 
-      String msg = 'Invalid or expired OTP.';
-      final errorStr = e.toString();
-
-      if (errorStr.contains('403')) {
-        msg = 'Account is currently unavailable.';
-      } else if (errorStr.contains('500') ||
-          errorStr.contains('TimeoutException') ||
-          errorStr.contains('SocketException') ||
-          errorStr.contains('503') ||
-          errorStr.contains('504')) {
-        msg = 'Unable to verify OTP right now. Please try again.';
-      }
+      final msg = _extractErrorMessage(
+        e,
+        defaultNetworkMessage:
+            'Unable to verify OTP right now. Check your connection and try again.',
+      );
 
       state = state.copyWith(
         status: AuthState.otpRequested,
@@ -227,6 +225,74 @@ class AuthController extends StateNotifier<AuthStateData> {
     } finally {
       _isVerifyingOtp = false;
     }
+  }
+
+  String _extractErrorMessage(
+    Object error, {
+    required String defaultNetworkMessage,
+  }) {
+    if (error is ApiException) {
+      final parsedDetail = _tryParseApiDetail(error.message);
+      if (parsedDetail != null && parsedDetail.isNotEmpty) {
+        return parsedDetail;
+      }
+      if (error.statusCode == 400) {
+        return 'Invalid or expired OTP.';
+      }
+      if (error.statusCode == 401) {
+        return 'Authentication failed (HTTP 401). Please retry.';
+      }
+      if (error.statusCode == 403) {
+        return 'Account is currently unavailable.';
+      }
+      if (error.statusCode == 422) {
+        return 'Invalid phone or OTP format (HTTP 422).';
+      }
+      if (error.statusCode == 429) {
+        return 'Too many requests. Please try again shortly.';
+      }
+      if (error.statusCode == 503) {
+        return 'OTP service is temporarily unavailable.';
+      }
+      if (error.statusCode >= 500) {
+        return 'Server error (${error.statusCode}). Please try again.';
+      }
+      return 'Request failed (HTTP ${error.statusCode}).';
+    }
+    if (error is TimeoutException) {
+      return 'Request timed out. Check your internet connection and try again.';
+    }
+    final errStr = error.toString();
+    if (error is http.ClientException || errStr.contains('SocketException')) {
+      return defaultNetworkMessage;
+    }
+    return 'Unable to complete request: $errStr';
+  }
+
+  String? _tryParseApiDetail(String rawBody) {
+    final trimmed = rawBody.trim();
+    if (trimmed.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map<String, dynamic>) {
+        final detail = decoded['detail'];
+        if (detail is String && detail.trim().isNotEmpty) {
+          return detail.trim();
+        }
+        if (detail is List && detail.isNotEmpty) {
+          final msgs = detail
+              .whereType<Map<String, dynamic>>()
+              .map((item) => item['msg']?.toString())
+              .whereType<String>()
+              .where((m) => m.trim().isNotEmpty)
+              .toList();
+          if (msgs.isNotEmpty) {
+            return msgs.join('; ');
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<void> submitProfile(Map<String, dynamic> payload) async {

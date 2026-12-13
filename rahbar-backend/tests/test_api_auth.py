@@ -248,3 +248,252 @@ async def test_dev_otp_route_forbidden_in_prod():
             response = await ac.get("/api/v1/auth/dev/otp/03001234567")
             
         assert response.status_code == 404
+
+
+class _FakePipeline:
+    def __init__(self, redis_inst: "_InMemoryRedis"):
+        self._redis = redis_inst
+        self._ops = []
+
+    def set(self, key: str, value: str, ex: int | None = None):
+        self._ops.append(("set", key, str(value), ex))
+        return self
+
+    def delete(self, *keys: str):
+        self._ops.append(("delete", keys))
+        return self
+
+    async def execute(self):
+        results = []
+        for op in self._ops:
+            if op[0] == "set":
+                _, key, value, ex = op
+                results.append(await self._redis.set(key, value, ex=ex))
+            elif op[0] == "delete":
+                _, keys = op
+                results.append(await self._redis.delete(*keys))
+        self._ops.clear()
+        return results
+
+
+class _InMemoryRedis:
+    def __init__(self):
+        self.store: dict[str, str] = {}
+        self.ttls: dict[str, int] = {}
+
+    async def exists(self, key: str) -> int:
+        return 1 if key in self.store else 0
+
+    async def get(self, key: str):
+        return self.store.get(key)
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+        self.store[key] = str(value)
+        if ex is not None:
+            self.ttls[key] = int(ex)
+        return True
+
+    async def ttl(self, key: str) -> int:
+        if key not in self.store:
+            return -2
+        return self.ttls.get(key, 300)
+
+    async def incr(self, key: str) -> int:
+        val = int(self.store.get(key, "0")) + 1
+        self.store[key] = str(val)
+        return val
+
+    async def expire(self, key: str, seconds: int) -> bool:
+        if key in self.store:
+            self.ttls[key] = int(seconds)
+            return True
+        return False
+
+    async def delete(self, *keys: str) -> int:
+        removed = 0
+        for key in keys:
+            if key in self.store:
+                del self.store[key]
+                self.ttls.pop(key, None)
+                removed += 1
+        return removed
+
+    def pipeline(self) -> _FakePipeline:
+        return _FakePipeline(self)
+
+    async def eval(self, script: str, numkeys: int, key: str, expected: str) -> int:
+        if self.store.get(key) == expected:
+            del self.store[key]
+            self.ttls.pop(key, None)
+            return 1
+        return 0
+
+
+class _ScalarResult:
+    def __init__(self, value):
+        self._value = value
+
+    def scalar_one_or_none(self):
+        return self._value
+
+
+class _FakeAuthAsyncSession:
+    def __init__(self, initial_users=None):
+        from app.domain.entities.user import User
+
+        self._user_cls = User
+        self.users_by_phone = {}
+        for u in initial_users or []:
+            self.users_by_phone[u.phone_number] = u
+        self.pending = []
+        self.sessions = []
+        self.committed = False
+
+    def add(self, obj):
+        self.pending.append(obj)
+
+    async def flush(self):
+        import uuid
+
+        for obj in list(self.pending):
+            if getattr(obj, "id", None) is None:
+                obj.id = uuid.uuid4()
+            if isinstance(obj, self._user_cls):
+                if not getattr(obj, "account_status", None):
+                    obj.account_status = "active"
+                self.users_by_phone[obj.phone_number] = obj
+            else:
+                self.sessions.append(obj)
+        self.pending.clear()
+
+    async def commit(self):
+        await self.flush()
+        self.committed = True
+
+    async def rollback(self):
+        self.pending.clear()
+
+    async def close(self):
+        pass
+
+    async def execute(self, stmt):
+        compiled = stmt.compile()
+        sql_text = str(compiled)
+        params = list(compiled.params.values())
+        target = params[0] if params else None
+
+        if "rahbar_account_number" in sql_text:
+            for user in self.users_by_phone.values():
+                if user.rahbar_account_number == target:
+                    return _ScalarResult(user.id)
+            return _ScalarResult(None)
+
+        if "phone_number" in sql_text:
+            return _ScalarResult(self.users_by_phone.get(target))
+
+        return _ScalarResult(None)
+
+
+@pytest.mark.asyncio
+async def test_e2e_dev_otp_flow_local_03_new_and_existing_user():
+    import importlib
+    import uuid
+    from unittest.mock import patch
+    from app.core.config import settings
+    from app.api.dependencies import get_db
+    from app.domain.entities.user import User
+
+    fake_redis = _InMemoryRedis()
+    existing_user = User(
+        id=uuid.uuid4(),
+        phone_number="+923241234041",
+        rahbar_account_number="RHB-EXIST1",
+        phone_verified=True,
+        profile_completed=True,
+        account_status="active",
+    )
+    fake_db = _FakeAuthAsyncSession(initial_users=[existing_user])
+
+    async def _override_get_db():
+        yield fake_db
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(settings, "APP_ENV", "development")
+        m.setattr(settings, "SMS_PROVIDER", "dev")
+
+        import app.core.redis as redis_mod
+        import app.core.rate_limit as rate_limit_mod
+        import app.application.services.otp_service as otp_service_mod
+        import app.application.services.auth_service as auth_service_mod
+        import app.infrastructure.sms.dev as dev_sms_mod
+        import app.api.v1.auth as auth_router_mod
+        import app.api.v1.router as v1_router_mod
+        import app.main as main_mod
+
+        importlib.reload(auth_router_mod)
+        importlib.reload(v1_router_mod)
+        importlib.reload(main_mod)
+
+        main_mod.app.dependency_overrides[get_db] = _override_get_db
+        try:
+            with (
+                patch.object(redis_mod, "redis_client", fake_redis),
+                patch.object(rate_limit_mod, "redis_client", fake_redis),
+                patch.object(otp_service_mod, "redis_client", fake_redis),
+                patch.object(dev_sms_mod, "redis_client", fake_redis),
+                patch.object(otp_service_mod.dispatcher, "dispatch", new=AsyncMock()),
+                patch.object(auth_service_mod.dispatcher, "dispatch", new=AsyncMock()),
+            ):
+                transport = ASGITransport(app=main_mod.app)
+                async with AsyncClient(transport=transport, base_url="http://test") as ac:
+                    # 1. New user enters local 03XXXXXXXXX format
+                    req_new = await ac.post(
+                        "/api/v1/auth/request-otp",
+                        json={"phone_number": "03241234040"},
+                    )
+                    assert req_new.status_code == 200
+
+                    # Both local and URL-encoded E.164 dev/otp lookups return the exact OTP
+                    dev_local = await ac.get("/api/v1/auth/dev/otp/03241234040")
+                    dev_e164 = await ac.get("/api/v1/auth/dev/otp/%2B923241234040")
+                    assert dev_local.status_code == 200
+                    assert dev_e164.status_code == 200
+                    otp_new = dev_local.json()["otp"]
+                    assert otp_new == dev_e164.json()["otp"]
+                    assert len(otp_new) == 6
+
+                    verify_new = await ac.post(
+                        "/api/v1/auth/verify-otp",
+                        json={"phone_number": "03241234040", "otp": otp_new},
+                    )
+                    assert verify_new.status_code == 200
+                    new_body = verify_new.json()
+                    assert new_body["access_token"]
+                    assert new_body["refresh_token"]
+                    assert new_body["is_new_user"] is True
+                    assert new_body["next_step"] == "complete_profile"
+
+                    # 2. Existing user enters local 03XXXXXXXXX format
+                    req_existing = await ac.post(
+                        "/api/v1/auth/request-otp",
+                        json={"phone_number": "03241234041"},
+                    )
+                    assert req_existing.status_code == 200
+
+                    dev_existing = await ac.get("/api/v1/auth/dev/otp/%2B923241234041")
+                    assert dev_existing.status_code == 200
+                    otp_existing = dev_existing.json()["otp"]
+
+                    verify_existing = await ac.post(
+                        "/api/v1/auth/verify-otp",
+                        json={"phone_number": "03241234041", "otp": otp_existing},
+                    )
+                    assert verify_existing.status_code == 200
+                    existing_body = verify_existing.json()
+                    assert existing_body["access_token"]
+                    assert existing_body["refresh_token"]
+                    assert existing_body["is_new_user"] is False
+                    assert existing_body["next_step"] == "home"
+        finally:
+            main_mod.app.dependency_overrides.clear()
+

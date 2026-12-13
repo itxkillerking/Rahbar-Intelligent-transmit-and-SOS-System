@@ -6,6 +6,7 @@ from app.domain.entities.session import DeviceSession
 from app.application.event_bus.dispatcher import dispatcher
 from app.domain.events.user_events import PhoneVerified, UserCreated, UserRegistered, UserLoggedIn
 from app.core.security import create_access_token, create_refresh_token, hash_refresh_token
+from app.schemas.validators import normalize_pakistani_phone
 
 class AuthService:
     def __init__(self, db: AsyncSession, otp_service: OTPService):
@@ -23,8 +24,11 @@ class AuthService:
         return generate_rahbar_account_number()
 
     async def verify_and_login(self, phone_number: str, raw_otp: str, ip_address: str = None) -> dict:
+        phone_number = normalize_pakistani_phone(phone_number)
+        clean_otp = (raw_otp or "").strip()
+
         # 1. Verify OTP
-        is_valid = await self.otp_service.verify_otp(phone_number, raw_otp)
+        is_valid = await self.otp_service.verify_otp(phone_number, clean_otp)
         if not is_valid:
             # We return False if any of: expired, missing, max attempts, wrong OTP, or concurrent consumption
             return {"error": "invalid_otp"}
@@ -54,6 +58,8 @@ class AuthService:
                 if user.account_status != "active":
                     await self.db.rollback()
                     return {"error": "inactive_account"}
+                if not getattr(user, "rahbar_account_number", None):
+                    user.rahbar_account_number = await self._generate_unique_account_number()
                 # Ensure verified flag is true just in case
                 user.phone_verified = True
                 await self.db.flush()

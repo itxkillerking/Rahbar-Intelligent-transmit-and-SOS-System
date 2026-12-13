@@ -4,15 +4,22 @@ from app.infrastructure.sms.base import SmsService
 from app.core.config import settings
 from app.core.redis import redis_client
 from app.core.exceptions import OtpDeliveryError
+from app.schemas.validators import normalize_pakistani_phone
+
+
+def derive_dev_otp_redis_key(phone_number: str) -> str:
+    canonical = normalize_pakistani_phone(phone_number)
+    phone_hash = hmac.new(
+        settings.OTP_HMAC_SECRET.encode(),
+        canonical.encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"rahbar:dev:otp:{phone_hash}"
+
 
 class LocalDevSmsService(SmsService):
     def _get_dev_key(self, phone_number: str) -> str:
-        phone_hash = hmac.new(
-            settings.OTP_HMAC_SECRET.encode(),
-            phone_number.encode(),
-            hashlib.sha256,
-        ).hexdigest()
-        return f"rahbar:dev:otp:{phone_hash}"
+        return derive_dev_otp_redis_key(phone_number)
 
     async def send_otp(self, phone_number: str, otp: str) -> bool:
         if settings.APP_ENV.strip() not in ["development", "staging"] or settings.SMS_PROVIDER.strip() != "dev":
