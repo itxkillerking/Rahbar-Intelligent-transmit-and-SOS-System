@@ -50,4 +50,10 @@ flutter {
 
 dependencies {
     implementation("com.mapbox.navigationcore:navigation-ndk27:3.36.1")
+    implementation(platform("com.google.firebase:firebase-bom:33.10.0"))
+    implementation("com.google.firebase:firebase-messaging")
+}
+
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
 }

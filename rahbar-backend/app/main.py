@@ -7,6 +7,7 @@ from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.database import engine
 from app.core.logging import logger
+from app.domain.entities.device_token import UserDeviceToken  # noqa: F401
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -51,6 +52,31 @@ async def lifespan(app: FastAPI):
                         "'route_recalculated', 'trip_paused', 'trip_resumed', 'trip_stopped', "
                         "'trip_completed', 'network_lost', 'network_restored', 'gps_lost', "
                         "'gps_restored', 'movement_stopped', 'movement_resumed', 'sos_activated', 'sos_resolved'))"
+                    )
+                )
+                await conn.execute(
+                    text(
+                        "CREATE TABLE IF NOT EXISTS user_device_tokens ("
+                        "id UUID PRIMARY KEY, "
+                        "user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, "
+                        "fcm_token VARCHAR(512) NOT NULL UNIQUE, "
+                        "platform VARCHAR(32) NOT NULL DEFAULT 'android', "
+                        "device_label VARCHAR(120), "
+                        "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), "
+                        "updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"
+                        ")"
+                    )
+                )
+                await conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_user_device_tokens_user_id "
+                        "ON user_device_tokens (user_id)"
+                    )
+                )
+                await conn.execute(
+                    text(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS ix_user_device_tokens_fcm_token "
+                        "ON user_device_tokens (fcm_token)"
                     )
                 )
         except Exception as exc:

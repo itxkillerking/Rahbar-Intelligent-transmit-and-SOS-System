@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     OTP_MAX_ATTEMPTS: int = 5
     OTP_HMAC_SECRET: str
     SMS_PROVIDER: str = "none"
+    FIREBASE_SERVICE_ACCOUNT_JSON: str | None = None
     
     @field_validator("DATABASE_URL", "DATABASE_DIRECT_URL", mode="before")
     @classmethod

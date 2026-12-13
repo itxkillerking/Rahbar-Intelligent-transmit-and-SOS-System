@@ -72,6 +72,7 @@ class MockGuardianRepository implements GuardianRepository {
   Future<GuardianLinkItem> respondToRequest({
     required String linkId,
     required String action,
+    String? wardRelationshipLabel,
   }) async {
     return GuardianLinkItem(
       id: linkId,
@@ -82,9 +83,32 @@ class MockGuardianRepository implements GuardianRepository {
       counterpartAccountNumber: 'RHB-WARD01',
       maskedPhone: '+92***9988',
       relationship: 'Sister',
+      wardRelationshipLabel: wardRelationshipLabel,
       status: action == 'accept'
           ? GuardianLinkStatus.accepted
           : GuardianLinkStatus.rejected,
+      isPrimary: false,
+      createdAt: DateTime.now().toUtc(),
+      respondedAt: DateTime.now().toUtc(),
+    );
+  }
+
+  @override
+  Future<GuardianLinkItem> updateWardRelationshipLabel({
+    required String linkId,
+    required String wardRelationshipLabel,
+  }) async {
+    return GuardianLinkItem(
+      id: linkId,
+      requesterUserId: 'u_ward',
+      guardianUserId: 'local_user',
+      counterpartUserId: 'u_ward',
+      counterpartName: 'Ward User',
+      counterpartAccountNumber: 'RHB-WARD01',
+      maskedPhone: '+92***9988',
+      relationship: 'Sister',
+      wardRelationshipLabel: wardRelationshipLabel,
+      status: GuardianLinkStatus.accepted,
       isPrimary: false,
       createdAt: DateTime.now().toUtc(),
       respondedAt: DateTime.now().toUtc(),

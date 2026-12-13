@@ -9,6 +9,7 @@ import '../../application/guardian_controller.dart';
 import '../../application/guardian_offline_sms_controller.dart';
 import '../../application/locale_controller.dart';
 import '../../application/navigation_controller.dart';
+import '../../application/sos_alert_controller.dart';
 import '../../application/providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/guardian.dart';
@@ -156,6 +157,9 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen>
     if (state == AppLifecycleState.resumed && mounted) {
       unawaited(
         ref.read(guardianControllerProvider.notifier).loadOverview(silent: true),
+      );
+      unawaited(
+        ref.read(sosAlertControllerProvider.notifier).refreshPermissions(),
       );
     }
   }
@@ -321,6 +325,7 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen>
                     _buildAccountIdCard(effectiveAccountId, guardianState.isLoading, isUrdu),
                     const SizedBox(height: AppTheme.spacingSmall),
                     _buildOfflineSmsPermissionCard(isUrdu),
+                    _buildSosAlertPermissionBanner(),
                     if (guardianState.error != null) ...[
                       const SizedBox(height: AppTheme.spacingSmall),
                       _buildErrorBanner(
@@ -525,6 +530,88 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen>
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildSosAlertPermissionBanner() {
+    final perms = ref.watch(
+      sosAlertControllerProvider.select((s) => s.permissions),
+    );
+    if (perms.allCriticalGranted) {
+      return const SizedBox.shrink();
+    }
+
+    String target = 'notifications';
+    String missingLabel = 'Notifications permission required for live SOS wake alerts.';
+    if (!perms.notificationsGranted) {
+      target = 'notifications';
+      missingLabel = 'Enable Notifications so live SOS emergency alerts reach you.';
+    } else if (!perms.overlayGranted) {
+      target = 'overlay';
+      missingLabel = 'Allow "Display over other apps" so SOS mini-popups wake your screen.';
+    } else if (!perms.fullScreenIntentGranted) {
+      target = 'full_screen_intent';
+      missingLabel = 'Allow Lock-Screen Alert permission so SOS opens immediately when locked.';
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: AppTheme.spacingSmall),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFFFBEB),
+          borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+          border: Border.all(
+            color: AppTheme.warningColor.withValues(alpha: 0.45),
+          ),
+        ),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.notifications_active_outlined,
+              size: 18,
+              color: Color(0xFF92400E),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'SOS Wake-Alert Setup Needed',
+                    style: AppTheme.bodyStyle.copyWith(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: const Color(0xFF92400E),
+                    ),
+                  ),
+                  Text(
+                    missingLabel,
+                    style: AppTheme.captionStyle.copyWith(fontSize: 11.5),
+                  ),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: () {
+                unawaited(
+                  ref
+                      .read(sosAlertControllerProvider.notifier)
+                      .openSettings(target),
+                );
+              },
+              style: TextButton.styleFrom(
+                foregroundColor: const Color(0xFF92400E),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+              child: const Text(
+                'Fix',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

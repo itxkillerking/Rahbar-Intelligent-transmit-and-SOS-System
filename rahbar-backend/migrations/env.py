@@ -14,6 +14,7 @@ from app.domain.entities.session import DeviceSession
 from app.domain.entities.profile import UserProfile
 from app.domain.entities.trip import Trip, TrackPoint, TripRoute, TripEvent
 from app.domain.entities.guardian import GuardianLink, EmergencyContact, LocationViewAuditLog
+from app.domain.entities.device_token import UserDeviceToken
 
 
 config = context.config

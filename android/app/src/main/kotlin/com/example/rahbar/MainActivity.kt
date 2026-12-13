@@ -10,6 +10,7 @@ import io.flutter.embedding.engine.FlutterEngineCache
 
 class MainActivity : FlutterActivity() {
     private var smsBridge: RahbarSmsBridge? = null
+    private var sosAlertChannel: SosAlertChannel? = null
 
     override fun provideFlutterEngine(context: Context): FlutterEngine? {
         return FlutterEngineCache.getInstance().get("rahbar_engine")
@@ -30,11 +31,17 @@ class MainActivity : FlutterActivity() {
             this,
             flutterEngine.dartExecutor.binaryMessenger
         )
+        sosAlertChannel = SosAlertChannel.registerWith(
+            applicationContext,
+            this,
+            flutterEngine.dartExecutor.binaryMessenger
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         smsBridge?.attachActivity(this)
+        sosAlertChannel?.attachActivity(this)
 
         val serviceIntent = Intent(this, RahbarProtectionService::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -60,6 +67,8 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         smsBridge?.dispose()
         smsBridge = null
+        sosAlertChannel?.dispose()
+        sosAlertChannel = null
         super.onDestroy()
     }
     
@@ -70,6 +79,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        sosAlertChannel?.handleLaunchIntent(intent)
         val action = intent?.action
         if (action == "com.example.rahbar.ACTION_RECORD_VIDEO") {
             WidgetFlutterEngineHelper.sendWidgetActionToDart(this, "openVideoCapture")

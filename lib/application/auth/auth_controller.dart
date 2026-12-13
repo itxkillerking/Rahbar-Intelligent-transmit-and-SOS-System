@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
+import 'package:rahbar/application/sos_alert_controller.dart';
 import 'package:rahbar/core/network/api_client.dart';
 import 'package:rahbar/data/repositories/auth_repository.dart';
 import 'package:rahbar/data/storage/token_storage.dart';
@@ -57,17 +58,25 @@ class AuthStateData {
   }
 }
 
-final authControllerProvider =
+final StateNotifierProvider<AuthController, AuthStateData> authControllerProvider =
     StateNotifierProvider<AuthController, AuthStateData>((ref) {
   return AuthController(
     repository: ref.watch(authRepositoryProvider),
     storage: ref.watch(tokenStorageProvider),
+    onBeforeLogout: () async {
+      if (ref.exists(sosAlertControllerProvider)) {
+        await ref
+            .read(sosAlertControllerProvider.notifier)
+            .unregisterTokenBeforeLogout();
+      }
+    },
   )..checkSession();
 });
 
 class AuthController extends StateNotifier<AuthStateData> {
   final AuthRepository repository;
   final TokenStorage storage;
+  final Future<void> Function()? onBeforeLogout;
 
   bool _isVerifyingOtp = false;
   bool _isProfileUpdating = false;
@@ -76,6 +85,7 @@ class AuthController extends StateNotifier<AuthStateData> {
   AuthController({
     required this.repository,
     required this.storage,
+    this.onBeforeLogout,
     AuthStateData? initialState,
   }) : super(initialState ?? AuthStateData());
 
@@ -394,6 +404,11 @@ class AuthController extends StateNotifier<AuthStateData> {
     if (kDebugMode) debugPrint('AUTH: explicit logout from Settings/Drawer');
     _sessionEpoch++;
     _isVerifyingOtp = false;
+    if (onBeforeLogout != null) {
+      try {
+        await onBeforeLogout!();
+      } catch (_) {}
+    }
     await repository.logout();
     state = AuthStateData(status: AuthState.unauthenticated);
   }

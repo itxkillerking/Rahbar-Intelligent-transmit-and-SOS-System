@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../application/fake_call_controller.dart';
 import 'package:rahbar/application/auth/auth_controller.dart';
+import 'package:rahbar/application/guardian_controller.dart';
+import 'package:rahbar/application/sos_alert_controller.dart';
 import 'package:rahbar/core/theme/app_theme.dart';
 import 'package:rahbar/presentation/settings/development_controls.dart';
 import 'package:rahbar/presentation/profile/profile_screen.dart';
@@ -51,6 +55,8 @@ class SettingsScreen extends ConsumerWidget {
                   Text(AppStrings.get(isUrdu, 'safety_features'), style: AppTheme.titleStyle),
                   const SizedBox(height: AppTheme.spacingMedium),
                   const FakeCallSection(),
+                  const SizedBox(height: AppTheme.spacingMedium),
+                  const _EmergencyAlertSetupCard(),
                   
                   const SizedBox(height: AppTheme.spacingXLarge),
                   
@@ -343,6 +349,258 @@ class FakeCallSection extends ConsumerWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _EmergencyAlertSetupCard extends ConsumerStatefulWidget {
+  const _EmergencyAlertSetupCard();
+
+  @override
+  ConsumerState<_EmergencyAlertSetupCard> createState() =>
+      _EmergencyAlertSetupCardState();
+}
+
+class _EmergencyAlertSetupCardState
+    extends ConsumerState<_EmergencyAlertSetupCard>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        unawaited(ref.read(sosAlertControllerProvider.notifier).refreshPermissions());
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      unawaited(ref.read(sosAlertControllerProvider.notifier).refreshPermissions());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final alertState = ref.watch(sosAlertControllerProvider);
+    final perms = alertState.permissions;
+    final notifier = ref.read(sosAlertControllerProvider.notifier);
+
+    return Container(
+      decoration: BoxDecoration(
+        color: AppTheme.surfaceColor,
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+        boxShadow: AppTheme.premiumShadow,
+        border: Border.all(
+          color: perms.allCriticalGranted
+              ? AppTheme.pakistanGreen.withValues(alpha: 0.2)
+              : AppTheme.warningColor.withValues(alpha: 0.45),
+        ),
+      ),
+      padding: const EdgeInsets.all(AppTheme.spacingMedium),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: (perms.allCriticalGranted
+                          ? AppTheme.pakistanGreen
+                          : AppTheme.warningColor)
+                      .withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Icons.notifications_active_rounded,
+                  color: perms.allCriticalGranted
+                      ? AppTheme.pakistanGreen
+                      : AppTheme.warningColor,
+                ),
+              ),
+              const SizedBox(width: AppTheme.spacingMedium),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Emergency Alert Setup',
+                      style: AppTheme.bodyStyle.copyWith(fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      perms.allCriticalGranted
+                          ? 'Guardian wake-up alerts ready'
+                          : 'Enable permissions so SOS popups wake your phone',
+                      style: AppTheme.captionStyle,
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Refresh status',
+                onPressed: alertState.isRefreshing ? null : notifier.refreshPermissions,
+                icon: const Icon(Icons.refresh_rounded, size: 20),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _buildPermissionRow(
+            title: 'Notifications',
+            granted: perms.notificationsGranted,
+            onTap: () => notifier.openSettings('notifications'),
+          ),
+          const Divider(height: 12),
+          _buildPermissionRow(
+            title: 'Display Over Other Apps (Mini-Popup)',
+            granted: perms.overlayGranted,
+            onTap: () => notifier.openSettings('overlay'),
+          ),
+          const Divider(height: 12),
+          _buildPermissionRow(
+            title: 'Lock-Screen Alert (Full-Screen Intent)',
+            granted: perms.fullScreenIntentGranted,
+            onTap: () => notifier.openSettings('full_screen_intent'),
+          ),
+          const Divider(height: 12),
+          _buildPermissionRow(
+            title: 'Unrestricted Battery',
+            granted: perms.batteryOptimizationIgnored,
+            onTap: () => notifier.openSettings('battery_optimization'),
+          ),
+          const Divider(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      perms.isTranssionOem
+                          ? 'Infinix XOS Auto-Start (Recommended)'
+                          : 'OEM Auto-Start / Background Launch',
+                      style: AppTheme.bodyStyle.copyWith(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Allow RAHBAR to auto-launch when the app is swiped closed.',
+                      style: AppTheme.captionStyle.copyWith(fontSize: 11.5),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: () => notifier.openSettings('xos_autostart'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppTheme.pakistanGreen,
+                  side: BorderSide(
+                    color: AppTheme.pakistanGreen.withValues(alpha: 0.45),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                ),
+                child: const Text(
+                  'Open',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          ElevatedButton.icon(
+            onPressed: alertState.isTriggeringTest
+                ? null
+                : () {
+                    final watched = ref.exists(guardianControllerProvider)
+                        ? ref.read(guardianControllerProvider).watchedWards
+                        : const [];
+                    final firstWard = watched.isNotEmpty ? watched.first : null;
+                    unawaited(
+                      notifier.triggerTestPopup(
+                        wardId: firstWard?.requesterUserId,
+                        wardName: firstWard?.counterpartName,
+                        wardLabel: firstWard?.wardRelationshipLabel ??
+                            firstWard?.relationship,
+                      ),
+                    );
+                  },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFB91C1C),
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+              ),
+            ),
+            icon: const Icon(Icons.campaign_rounded, size: 18),
+            label: const Text(
+              'Test Mini-Popup Alert',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPermissionRow({
+    required String title,
+    required bool granted,
+    required VoidCallback onTap,
+  }) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            title,
+            style: AppTheme.bodyStyle.copyWith(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        InkWell(
+          onTap: granted ? null : onTap,
+          borderRadius: BorderRadius.circular(AppTheme.cornerRadiusPill),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: granted
+                  ? AppTheme.lightGreenSurface
+                  : const Color(0xFFFEF3C7),
+              borderRadius: BorderRadius.circular(AppTheme.cornerRadiusPill),
+              border: Border.all(
+                color: granted
+                    ? AppTheme.pakistanGreen.withValues(alpha: 0.35)
+                    : AppTheme.warningColor.withValues(alpha: 0.55),
+              ),
+            ),
+            child: Text(
+              granted ? 'Ready' : 'Enable',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: granted
+                    ? AppTheme.pakistanGreen
+                    : const Color(0xFF92400E),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

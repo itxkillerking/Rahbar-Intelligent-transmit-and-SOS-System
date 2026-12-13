@@ -1,12 +1,25 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from datetime import datetime, timezone
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.schemas.auth import (
-    OtpRequest, OtpRequestResponse, OtpVerifyRequest, TokenResponse,
-    RefreshTokenRequest, TokenRefreshResponse, LogoutRequest, LogoutResponse
+    DeviceTokenDeleteRequest,
+    DeviceTokenRegisterRequest,
+    DeviceTokenResponse,
+    OtpRequest,
+    OtpRequestResponse,
+    OtpVerifyRequest,
+    TokenResponse,
+    RefreshTokenRequest,
+    TokenRefreshResponse,
+    LogoutRequest,
+    LogoutResponse,
 )
-from app.api.dependencies import get_otp_service, get_db
+from app.api.dependencies import get_current_user, get_db, get_otp_service
 from app.application.services.auth_service import AuthService
 from app.application.services.otp_service import OTPService
+from app.domain.entities.device_token import UserDeviceToken
+from app.domain.entities.user import User
 from app.core.exceptions import (
     OtpRateLimitError,
     OtpCooldownError,
@@ -120,6 +133,79 @@ async def logout(
         logger.error(f"Unexpected error in logout: {e}", exc_info=True)
         # Idempotent/safe fallback
         return LogoutResponse(message="Logged out successfully")
+
+
+@router.post(
+    "/device-token",
+    response_model=DeviceTokenResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def register_device_token(
+    payload: DeviceTokenRegisterRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    clean_token = payload.fcm_token.strip()
+    clean_platform = (payload.platform or "android").strip().lower()[:32] or "android"
+    clean_label = payload.device_label.strip()[:120] if payload.device_label else None
+    now = datetime.now(timezone.utc)
+
+    stmt = select(UserDeviceToken).where(UserDeviceToken.fcm_token == clean_token)
+    result = await db.execute(stmt)
+    existing = result.scalar_one_or_none()
+
+    if existing is not None:
+        existing.user_id = current_user.id
+        existing.platform = clean_platform
+        if clean_label is not None:
+            existing.device_label = clean_label
+        existing.updated_at = now
+    else:
+        db.add(
+            UserDeviceToken(
+                user_id=current_user.id,
+                fcm_token=clean_token,
+                platform=clean_platform,
+                device_label=clean_label,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+
+    await db.commit()
+    return DeviceTokenResponse(
+        status="ok",
+        message="Device token registered successfully",
+    )
+
+
+@router.delete(
+    "/device-token",
+    response_model=DeviceTokenResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def delete_device_token(
+    fcm_token: str | None = Query(default=None, max_length=512),
+    payload: DeviceTokenDeleteRequest | None = Body(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    token_value = (fcm_token or (payload.fcm_token if payload else None) or "").strip()
+    if token_value:
+        stmt = delete(UserDeviceToken).where(
+            UserDeviceToken.user_id == current_user.id,
+            UserDeviceToken.fcm_token == token_value,
+        )
+    else:
+        stmt = delete(UserDeviceToken).where(
+            UserDeviceToken.user_id == current_user.id,
+        )
+    await db.execute(stmt)
+    await db.commit()
+    return DeviceTokenResponse(
+        status="ok",
+        message="Device token removed successfully",
+    )
 
 if settings.APP_ENV.strip() in ["development", "staging"] and settings.SMS_PROVIDER.strip() == "dev":
     @router.get("/dev/otp/{phone_number}", include_in_schema=False)

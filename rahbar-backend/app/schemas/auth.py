@@ -34,3 +34,18 @@ class LogoutRequest(BaseModel):
 
 class LogoutResponse(BaseModel):
     message: str
+
+
+class DeviceTokenRegisterRequest(BaseModel):
+    fcm_token: str = Field(min_length=10, max_length=512)
+    platform: str = Field(default="android", min_length=2, max_length=32)
+    device_label: str | None = Field(default=None, max_length=120)
+
+
+class DeviceTokenDeleteRequest(BaseModel):
+    fcm_token: str | None = Field(default=None, max_length=512)
+
+
+class DeviceTokenResponse(BaseModel):
+    status: str
+    message: str

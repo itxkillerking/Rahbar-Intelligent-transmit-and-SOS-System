@@ -5,6 +5,10 @@ from uuid import UUID
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.services.fcm_service import FCMService
+from app.domain.entities.device_token import UserDeviceToken
+from app.domain.entities.guardian import GuardianLink
+from app.domain.entities.profile import UserProfile
 from app.domain.entities.trip import TrackPoint, Trip, TripEvent, TripRoute
 from app.domain.entities.user import User
 from app.schemas.trip import (
@@ -348,6 +352,9 @@ class TripSyncService:
         rejected: list[RejectedRecordResponse] = []
         batch_seen_ids: set[str] = set()
 
+        sos_activated_events: list[TripEvent] = []
+        sos_resolved_events: list[TripEvent] = []
+
         for item in payload.events:
             eid = str(item.event_id)
             if str(item.trip_id) != str(trip_id):
@@ -423,6 +430,7 @@ class TripSyncService:
                 resolved_at = getattr(trip, "sos_resolved_at_utc", None)
                 if resolved_at is None or item.occurred_at_utc > resolved_at:
                     trip.sos_status = "active"
+                sos_activated_events.append(event)
             elif item.event_type == "sos_resolved":
                 if getattr(trip, "sos_triggered_at_utc", None) is None:
                     trip.sos_triggered_at_utc = item.occurred_at_utc
@@ -430,14 +438,109 @@ class TripSyncService:
                 trip.sos_resolved_at_utc = item.occurred_at_utc
                 if item.new_value and item.new_value.strip():
                     trip.sos_resolution_note = item.new_value.strip()
+                sos_resolved_events.append(event)
 
         await self.db.commit()
+
+        if sos_activated_events or sos_resolved_events:
+            await self._dispatch_sos_push_notifications(
+                user=user,
+                trip_id=trip_id,
+                trip_sos_status=getattr(trip, "sos_status", "active"),
+                sos_activated_events=sos_activated_events,
+                sos_resolved_events=sos_resolved_events,
+            )
+
         return BatchAckResponse(
             trip_id=trip_id,
             accepted_ids=accepted_ids,
             duplicate_ids=duplicate_ids,
             rejected=rejected,
         )
+
+    async def _dispatch_sos_push_notifications(
+        self,
+        *,
+        user: User,
+        trip_id: UUID,
+        trip_sos_status: str,
+        sos_activated_events: list[TripEvent],
+        sos_resolved_events: list[TripEvent],
+    ) -> None:
+        try:
+            links_stmt = select(GuardianLink).where(
+                GuardianLink.requester_user_id == user.id,
+                GuardianLink.status == "accepted",
+            )
+            links_res = await self.db.execute(links_stmt)
+            links = links_res.scalars().all()
+            if not links:
+                return
+
+            guardian_ids = [link.guardian_user_id for link in links]
+            tokens_stmt = select(UserDeviceToken).where(
+                UserDeviceToken.user_id.in_(guardian_ids)
+            )
+            tokens_res = await self.db.execute(tokens_stmt)
+            token_rows = tokens_res.scalars().all()
+            if not token_rows:
+                return
+
+            label_by_guardian: dict = {}
+            for link in links:
+                lbl = (
+                    (getattr(link, "ward_relationship_label", None) or "").strip()
+                    or (link.relationship or "").strip()
+                    or "Protected Member"
+                )
+                label_by_guardian[link.guardian_user_id] = lbl
+
+            profile_stmt = select(UserProfile).where(UserProfile.user_id == user.id)
+            profile_res = await self.db.execute(profile_stmt)
+            profile = profile_res.scalar_one_or_none()
+            ward_name = (
+                (getattr(profile, "full_name", None) or "").strip()
+                or (getattr(user, "rahbar_account_number", None) or "").strip()
+                or "RAHBAR User"
+            )
+
+            recipients = [
+                (
+                    row.fcm_token,
+                    label_by_guardian.get(row.user_id, "Protected Member"),
+                )
+                for row in token_rows
+                if row.fcm_token
+            ]
+
+            if sos_activated_events and trip_sos_status != "resolved":
+                latest_sos = max(
+                    sos_activated_events,
+                    key=lambda ev: _as_utc(ev.occurred_at_utc),
+                )
+                await FCMService.send_sos_alert_to_tokens(
+                    recipients=recipients,
+                    ward_id=str(user.id),
+                    ward_name=ward_name,
+                    trip_id=str(trip_id),
+                    lat=latest_sos.latitude,
+                    lng=latest_sos.longitude,
+                    triggered_at=_as_utc(latest_sos.occurred_at_utc).isoformat(),
+                )
+
+            if sos_resolved_events:
+                latest_resolved = max(
+                    sos_resolved_events,
+                    key=lambda ev: _as_utc(ev.occurred_at_utc),
+                )
+                await FCMService.send_sos_resolved_to_tokens(
+                    tokens=[tok for tok, _ in recipients],
+                    ward_id=str(user.id),
+                    trip_id=str(trip_id),
+                    resolved_at=_as_utc(latest_resolved.occurred_at_utc).isoformat(),
+                )
+        except Exception as exc:
+            logger.warning("Failed to dispatch SOS FCM notifications: %s", exc)
 
     async def ingest_routes_batch(
         self,

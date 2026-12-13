@@ -141,8 +141,8 @@ async def test_five_wrong_attempts_invalidates(mock_redis, otp_service):
     result = await otp_service.verify_otp("+923001234567", "123456")
     
     assert result is False
-    # Pipeline should delete hash and attempts immediately
-    assert mock_pipeline.delete.call_count == 2
+    # Pipeline should delete hash, attempts, and dev OTP key immediately
+    assert mock_pipeline.delete.call_count == 3
     mock_pipeline.execute.assert_called_once()
 
 

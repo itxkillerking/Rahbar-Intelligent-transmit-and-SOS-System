@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "194518862949",
+    "project_id": "rahbar-safety",
+    "storage_bucket": "rahbar-safety.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:194518862949:android:a72aa0beefd2c713eb4a8c",
+        "android_client_info": {
+          "package_name": "com.example.rahbar"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDdbYQSqK0T3oSN5qIOfjdpxqqraL75EJE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

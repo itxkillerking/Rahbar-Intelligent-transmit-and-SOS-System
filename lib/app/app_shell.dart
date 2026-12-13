@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:rahbar/application/guardian_controller.dart';
 import 'package:rahbar/application/navigation_controller.dart';
+import 'package:rahbar/data/services/sos_alert_bridge.dart';
+import 'package:rahbar/presentation/guardians/guardian_live_viewer_screen.dart';
 
 import 'package:rahbar/presentation/home/home_screen.dart';
 import 'package:rahbar/presentation/tracking/tracking_screen.dart';
@@ -21,6 +23,9 @@ class AppShell extends ConsumerStatefulWidget {
 }
 
 class _AppShellState extends ConsumerState<AppShell> {
+  StreamSubscription<WardNavigationTarget>? _alertNavSub;
+  String? _lastNavigatedWardId;
+  DateTime? _lastNavigatedAt;
 
   // Only primary destinations are kept in the IndexedStack
   final List<Widget> _screens = const [
@@ -29,6 +34,54 @@ class _AppShellState extends ConsumerState<AppShell> {
     GuardianScreen(),
     SettingsScreen(),
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    final bridge = ref.read(sosAlertBridgeProvider);
+    _alertNavSub = bridge.onOpenWardLiveViewer.listen(_openWardLiveViewer);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_consumePendingAlertNavigation());
+    });
+  }
+
+  Future<void> _consumePendingAlertNavigation() async {
+    final pending = await ref
+        .read(sosAlertBridgeProvider)
+        .getPendingAlertNavigation();
+    if (!mounted || pending == null) return;
+    _openWardLiveViewer(pending);
+  }
+
+  void _openWardLiveViewer(WardNavigationTarget target) {
+    if (!mounted || target.wardId.isEmpty) return;
+    final now = DateTime.now();
+    if (_lastNavigatedWardId == target.wardId &&
+        _lastNavigatedAt != null &&
+        now.difference(_lastNavigatedAt!) < const Duration(seconds: 2)) {
+      return;
+    }
+    _lastNavigatedWardId = target.wardId;
+    _lastNavigatedAt = now;
+
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => GuardianLiveViewerScreen(
+          wardUserId: target.wardId,
+          wardName: target.wardName,
+          relationship: target.wardLabel.isNotEmpty
+              ? target.wardLabel
+              : 'Protected Member',
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    unawaited(_alertNavSub?.cancel());
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {

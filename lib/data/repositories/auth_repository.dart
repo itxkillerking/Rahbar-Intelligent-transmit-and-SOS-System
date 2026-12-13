@@ -109,6 +109,35 @@ class AuthRepository {
     }
   }
 
+  Future<void> registerDeviceToken({
+    required String fcmToken,
+    String platform = 'android',
+    String? deviceLabel,
+  }) async {
+    final cleanToken = fcmToken.trim();
+    if (cleanToken.isEmpty) return;
+    final response = await apiClient.post(
+      '/auth/device-token',
+      body: <String, dynamic>{
+        'fcm_token': cleanToken,
+        'platform': platform,
+        if (deviceLabel != null && deviceLabel.trim().isNotEmpty)
+          'device_label': deviceLabel.trim(),
+      },
+    );
+    if (response.statusCode != 200) {
+      throw ApiException(response.statusCode, response.body);
+    }
+  }
+
+  Future<void> unregisterDeviceToken({String? fcmToken}) async {
+    final cleanToken = fcmToken?.trim();
+    final path = (cleanToken != null && cleanToken.isNotEmpty)
+        ? '/auth/device-token?fcm_token=${Uri.encodeQueryComponent(cleanToken)}'
+        : '/auth/device-token';
+    await apiClient.delete(path);
+  }
+
   Future<void> logout() async {
     final refresh = await tokenStorage.getRefreshToken();
     if (refresh != null) {
