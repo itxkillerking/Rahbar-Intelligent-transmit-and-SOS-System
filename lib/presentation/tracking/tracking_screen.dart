@@ -2381,6 +2381,10 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                           '${latestTrip.pointCount} ${AppStrings.get(isUrdu, 'saved_points')} • ${latestTrip.eventCount} ${AppStrings.get(isUrdu, 'events_count')}',
                           style: AppTheme.captionStyle.copyWith(fontSize: 11),
                         ),
+                        if (latestTrip.hasSos) ...[
+                          const SizedBox(height: 6),
+                          _buildTripSosBadge(latestTrip, isUrdu, compact: true),
+                        ],
                       ],
                     ),
                   ),
@@ -2627,18 +2631,32 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
             unawaited(notifier.resolveTripEventLabelsForDisplay(trip.tripId));
           }
         },
-        title: Text(
-          '${_localizedTripStatus(trip.status, isUrdu)} • ${_formatDateTime(trip.startedAtUtc.toLocal())}',
-          style: AppTheme.bodyStyle.copyWith(
-            fontWeight: FontWeight.bold,
-            fontSize: 13,
-          ),
+        title: Row(
+          children: [
+            Expanded(
+              child: Text(
+                '${_localizedTripStatus(trip.status, isUrdu)} • ${_formatDateTime(trip.startedAtUtc.toLocal())}',
+                style: AppTheme.bodyStyle.copyWith(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13,
+                ),
+              ),
+            ),
+            if (summary.hasSos) ...[
+              const SizedBox(width: 6),
+              _buildSosStatusPill(summary.effectiveSosStatus, isUrdu),
+            ],
+          ],
         ),
         subtitle: Text(
           '${summary.pointCount} ${AppStrings.get(isUrdu, 'saved_points')} • ${summary.eventCount} ${AppStrings.get(isUrdu, 'events_count')} • ${summary.pendingOutboxCount} ${AppStrings.get(isUrdu, 'pending_outbox')}',
           style: AppTheme.captionStyle.copyWith(fontSize: 11),
         ),
         children: [
+          if (summary.hasSos) ...[
+            _buildTripSosBadge(summary, isUrdu),
+            const SizedBox(height: 8),
+          ],
           if (trip.endedAtUtc != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
@@ -2687,7 +2705,11 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
                         child: Icon(
                           Icons.fiber_manual_record,
                           size: 8,
-                          color: statusColor,
+                          color: event.eventType == TripEventType.sosActivated
+                              ? AppTheme.primaryColor
+                              : (event.eventType == TripEventType.sosResolved
+                                  ? AppTheme.safeColor
+                                  : statusColor),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -2739,11 +2761,113 @@ class _TrackingScreenState extends ConsumerState<TrackingScreen>
     );
   }
 
+  Widget _buildSosStatusPill(TripSosStatus sosStatus, bool isUrdu) {
+    final isResolved = sosStatus == TripSosStatus.resolved;
+    final color = isResolved ? AppTheme.safeColor : AppTheme.primaryColor;
+    final label = AppStrings.get(
+      isUrdu,
+      isResolved ? 'sos_badge_resolved' : 'sos_badge_active',
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusPill),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: color,
+          fontSize: 10,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTripSosBadge(
+    TripHistorySummary summary,
+    bool isUrdu, {
+    bool compact = false,
+  }) {
+    final sosStatus = summary.effectiveSosStatus;
+    if (sosStatus == TripSosStatus.none) return const SizedBox.shrink();
+
+    final isResolved = sosStatus == TripSosStatus.resolved;
+    final accentColor = isResolved ? AppTheme.safeColor : AppTheme.primaryColor;
+    final triggeredAt = summary.effectiveSosTriggeredAtUtc;
+    final resolvedAt = summary.effectiveSosResolvedAtUtc;
+
+    String detailText;
+    if (isResolved) {
+      final prefix = AppStrings.get(isUrdu, 'sos_triggered_resolved_prefix');
+      if (triggeredAt != null && resolvedAt != null) {
+        detailText =
+            '$prefix • ${_formatTime(triggeredAt.toLocal())} → ${_formatTime(resolvedAt.toLocal())}';
+      } else if (resolvedAt != null) {
+        detailText = '$prefix • ${_formatTime(resolvedAt.toLocal())}';
+      } else {
+        detailText = prefix;
+      }
+    } else {
+      final prefix = AppStrings.get(isUrdu, 'sos_triggered_at_prefix');
+      detailText = triggeredAt != null
+          ? '$prefix • ${_formatTime(triggeredAt.toLocal())}'
+          : AppStrings.get(isUrdu, 'sos_badge_active');
+    }
+
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 8 : 10,
+        vertical: compact ? 5 : 8,
+      ),
+      decoration: BoxDecoration(
+        color: accentColor.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+        border: Border.all(color: accentColor.withValues(alpha: 0.32)),
+      ),
+      child: Row(
+        mainAxisSize: compact ? MainAxisSize.min : MainAxisSize.max,
+        children: [
+          Icon(
+            isResolved
+                ? Icons.verified_user_rounded
+                : Icons.warning_amber_rounded,
+            size: compact ? 14 : 16,
+            color: accentColor,
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              detailText,
+              style: AppTheme.captionStyle.copyWith(
+                color: accentColor,
+                fontWeight: FontWeight.w700,
+                fontSize: compact ? 11 : 11.5,
+              ),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   String _formatTimelineEventText({
     required TripEventRecord event,
     required String areaLabel,
     required bool isUrdu,
   }) {
+    if (event.eventType == TripEventType.sosActivated) {
+      return '${AppStrings.get(isUrdu, 'evt_sos_activated')} • $areaLabel';
+    }
+    if (event.eventType == TripEventType.sosResolved) {
+      final note = event.newValue?.trim();
+      final base = '${AppStrings.get(isUrdu, 'evt_sos_resolved')} • $areaLabel';
+      return (note != null && note.isNotEmpty) ? '$base ($note)' : base;
+    }
     if (event.eventType == TripEventType.movementStopped) {
       return '${AppStrings.get(isUrdu, 'stopped_moving_near')} $areaLabel';
     }

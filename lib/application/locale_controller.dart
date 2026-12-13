@@ -294,6 +294,11 @@ class AppStrings {
     'evt_movement_stopped': 'Stopped moving',
     'evt_movement_resumed': 'Started moving',
     'evt_sos_activated': 'SOS Activated',
+    'evt_sos_resolved': 'SOS Resolved',
+    'sos_badge_active': 'SOS Active',
+    'sos_badge_resolved': 'SOS Resolved',
+    'sos_triggered_resolved_prefix': 'SOS Triggered & Resolved',
+    'sos_triggered_at_prefix': 'SOS Triggered',
     // Batch 2B Offline SOS SMS Mode
     'offline_sms_mode_banner': 'Offline SMS Mode — Location updating every 2–3 min',
     'signal_warning_low': 'Weak Cellular Signal (LOW)',
@@ -583,6 +588,11 @@ class AppStrings {
     'evt_movement_stopped': 'حرکت رک گئی',
     'evt_movement_resumed': 'دوبارہ چلنا شروع',
     'evt_sos_activated': 'SOS فعال ہوا',
+    'evt_sos_resolved': 'SOS حل ہو گیا',
+    'sos_badge_active': 'SOS فعال',
+    'sos_badge_resolved': 'SOS حل شدہ',
+    'sos_triggered_resolved_prefix': 'SOS فعال اور حل ہوا',
+    'sos_triggered_at_prefix': 'SOS فعال ہوا',
     // Batch 2B Offline SOS SMS Mode
     'offline_sms_mode_banner': 'آف لائن ایس ایم ایس موڈ — لوکیشن ہر 2-3 منٹ میں اپ ڈیٹ ہو رہی ہے',
     'signal_warning_low': 'کمزور موبائل سگنل (LOW)',

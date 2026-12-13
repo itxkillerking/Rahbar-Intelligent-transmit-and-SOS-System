@@ -30,7 +30,10 @@ TripEventTypeLiteral = Literal[
     "movement_stopped",
     "movement_resumed",
     "sos_activated",
+    "sos_resolved",
 ]
+
+TripSosStatusLiteral = Literal["none", "active", "resolved"]
 
 LabelSourceLiteral = Literal[
     "unresolved",
@@ -70,10 +73,22 @@ class TripUpsertRequest(BaseModel):
     current_route_version: int = Field(default=0, ge=0)
     offline_package_id: Optional[str] = Field(default=None, max_length=120)
 
+    sos_status: Optional[TripSosStatusLiteral] = None
+    sos_triggered_at_utc: Optional[datetime] = None
+    sos_resolved_at_utc: Optional[datetime] = None
+    sos_resolution_note: Optional[str] = Field(default=None, max_length=255)
+
     created_at_utc: datetime
     updated_at_utc: datetime
 
-    @field_validator("started_at_utc", "ended_at_utc", "created_at_utc", "updated_at_utc")
+    @field_validator(
+        "started_at_utc",
+        "ended_at_utc",
+        "sos_triggered_at_utc",
+        "sos_resolved_at_utc",
+        "created_at_utc",
+        "updated_at_utc",
+    )
     @classmethod
     def normalize_dt(cls, v: datetime | None) -> datetime | None:
         return _ensure_utc(v)
@@ -92,9 +107,13 @@ class TripPatchRequest(BaseModel):
     destination_label: Optional[str] = Field(default=None, max_length=255)
     current_route_version: Optional[int] = Field(default=None, ge=0)
     offline_package_id: Optional[str] = Field(default=None, max_length=120)
+    sos_status: Optional[TripSosStatusLiteral] = None
+    sos_triggered_at_utc: Optional[datetime] = None
+    sos_resolved_at_utc: Optional[datetime] = None
+    sos_resolution_note: Optional[str] = Field(default=None, max_length=255)
     updated_at_utc: Optional[datetime] = None
 
-    @field_validator("ended_at_utc", "updated_at_utc")
+    @field_validator("ended_at_utc", "sos_triggered_at_utc", "sos_resolved_at_utc", "updated_at_utc")
     @classmethod
     def normalize_dt(cls, v: datetime | None) -> datetime | None:
         return _ensure_utc(v)
@@ -193,6 +212,14 @@ class BatchAckResponse(BaseModel):
     status: Optional[str] = None
 
 
+class TripSosEventSummarySchema(BaseModel):
+    event_id: UUID
+    event_type: str
+    occurred_at_utc: datetime
+    place_label: Optional[str] = None
+    note: Optional[str] = None
+
+
 class TripSummaryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -205,6 +232,12 @@ class TripSummaryResponse(BaseModel):
     destination_label: Optional[str] = None
     current_route_version: int
     offline_package_id: Optional[str] = None
+    has_sos: bool = False
+    sos_status: TripSosStatusLiteral = "none"
+    sos_triggered_at_utc: Optional[datetime] = None
+    sos_resolved_at_utc: Optional[datetime] = None
+    sos_resolution_note: Optional[str] = None
+    sos_events: list[TripSosEventSummarySchema] = Field(default_factory=list)
     client_updated_at_utc: datetime
 
 

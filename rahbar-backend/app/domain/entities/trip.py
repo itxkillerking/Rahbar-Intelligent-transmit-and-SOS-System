@@ -44,6 +44,16 @@ class Trip(Base):
     current_route_version = Column(Integer, nullable=False, default=0)
     offline_package_id = Column(String(120), nullable=True)
 
+    sos_status = Column(
+        String(20),
+        nullable=False,
+        default="none",
+        server_default="none",
+    )
+    sos_triggered_at_utc = Column(DateTime(timezone=True), nullable=True)
+    sos_resolved_at_utc = Column(DateTime(timezone=True), nullable=True)
+    sos_resolution_note = Column(String(255), nullable=True)
+
     client_created_at_utc = Column(DateTime(timezone=True), nullable=False)
     client_updated_at_utc = Column(DateTime(timezone=True), nullable=False)
     created_at = Column(
@@ -62,6 +72,10 @@ class Trip(Base):
         CheckConstraint(
             "status IN ('planned', 'active', 'paused', 'completed', 'stopped', 'cancelled', 'needs_attention')",
             name="ck_trips_status",
+        ),
+        CheckConstraint(
+            "sos_status IN ('none', 'active', 'resolved')",
+            name="ck_trips_sos_status",
         ),
         Index("ix_trips_owner_started", "owner_user_id", "started_at_utc"),
     )
@@ -176,7 +190,8 @@ class TripEvent(Base):
             "event_type IN ('trip_started', 'destination_changed', 'route_deviation', "
             "'route_recalculated', 'trip_paused', 'trip_resumed', 'trip_stopped', "
             "'trip_completed', 'network_lost', 'network_restored', 'gps_lost', "
-            "'gps_restored', 'movement_stopped', 'movement_resumed', 'sos_activated')",
+            "'gps_restored', 'movement_stopped', 'movement_resumed', 'sos_activated', "
+            "'sos_resolved')",
             name="ck_trip_events_type",
         ),
         CheckConstraint(

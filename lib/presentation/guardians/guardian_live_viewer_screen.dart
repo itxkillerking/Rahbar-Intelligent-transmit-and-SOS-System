@@ -1227,7 +1227,9 @@ class _GuardianLiveViewerScreenState
               size: 8,
               color: event.eventType == 'sos_activated'
                   ? AppTheme.primaryColor
-                  : AppTheme.pakistanGreen,
+                  : (event.eventType == 'sos_resolved'
+                      ? AppTheme.safeColor
+                      : AppTheme.pakistanGreen),
             ),
           ),
           const SizedBox(width: 10),

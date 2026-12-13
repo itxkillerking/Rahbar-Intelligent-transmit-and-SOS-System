@@ -60,6 +60,7 @@ def _format_last_event_summary(events: list[TripEvent]) -> str | None:
         "movement_stopped": "Stopped moving",
         "movement_resumed": "Started moving",
         "sos_activated": "SOS Activated",
+        "sos_resolved": "SOS Resolved",
     }
     prefix = label_map.get(latest.event_type, latest.event_type)
     if area:
@@ -233,7 +234,31 @@ class LiveViewerService:
                 events_res.scalars().all(),
                 key=lambda e: (e.occurred_at_utc, str(e.event_id)),
             )
-            is_sos_active = any(e.event_type == "sos_activated" for e in trip_events)
+            activated_events = [
+                e for e in trip_events if e.event_type == "sos_activated"
+            ]
+            resolved_events = [
+                e for e in trip_events if e.event_type == "sos_resolved"
+            ]
+            latest_act_at = (
+                activated_events[-1].occurred_at_utc
+                if activated_events
+                else getattr(active_trip, "sos_triggered_at_utc", None)
+            )
+            latest_res_at = (
+                resolved_events[-1].occurred_at_utc
+                if resolved_events
+                else getattr(active_trip, "sos_resolved_at_utc", None)
+            )
+            db_sos_status = getattr(active_trip, "sos_status", None) or "none"
+            if latest_res_at is not None and (
+                latest_act_at is None or not latest_act_at > latest_res_at
+            ):
+                is_sos_active = False
+            elif db_sos_status == "resolved":
+                is_sos_active = False
+            else:
+                is_sos_active = bool(activated_events) or db_sos_status == "active"
 
         # Guardian privacy gate: if user turned Live Share OFF and no SOS is active,
         # record audit log (`paused_check`) and redact ALL coordinates & events.

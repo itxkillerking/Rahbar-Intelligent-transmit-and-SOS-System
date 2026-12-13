@@ -4,7 +4,7 @@ import 'package:sqflite/sqflite.dart';
 /// Instance-scoped SQLite database manager for RAHBAR trip history and outbox.
 class RahbarTrackingDatabase {
   static const String databaseFileName = 'rahbar_tracking_v1.db';
-  static const int databaseVersion = 5;
+  static const int databaseVersion = 6;
 
   final DatabaseFactory? _databaseFactoryOverride;
   final String? _databasePathOverride;
@@ -80,6 +80,12 @@ class RahbarTrackingDatabase {
         offline_package_id TEXT,
         is_auto_trip INTEGER NOT NULL DEFAULT 0,
         is_sos_locked INTEGER NOT NULL DEFAULT 0,
+        sos_status TEXT NOT NULL DEFAULT 'none' CHECK (
+          sos_status IN ('none', 'active', 'resolved')
+        ),
+        sos_triggered_at_utc TEXT,
+        sos_resolved_at_utc TEXT,
+        sos_resolution_note TEXT,
         created_at_utc TEXT NOT NULL,
         updated_at_utc TEXT NOT NULL
       )
@@ -179,7 +185,7 @@ class RahbarTrackingDatabase {
             'route_recalculated', 'trip_paused', 'trip_resumed',
             'trip_stopped', 'trip_completed', 'network_lost',
             'network_restored', 'gps_lost', 'gps_restored',
-            'movement_stopped', 'movement_resumed', 'sos_activated'
+            'movement_stopped', 'movement_resumed', 'sos_activated', 'sos_resolved'
           )
         ),
         occurred_at_utc TEXT NOT NULL,
@@ -212,7 +218,7 @@ class RahbarTrackingDatabase {
         'ALTER TABLE trip_events ADD COLUMN resolved_at_utc TEXT',
       );
     }
-    if (oldVersion < 4) {
+    if (oldVersion < 4 || oldVersion < 6) {
       await _recreateTripEventsTable(db);
     }
     if (oldVersion < 5) {
@@ -227,6 +233,32 @@ class RahbarTrackingDatabase {
         table: 'trips',
         column: 'is_sos_locked',
         definition: 'INTEGER NOT NULL DEFAULT 0',
+      );
+    }
+    if (oldVersion < 6) {
+      await _addColumnIfMissing(
+        db,
+        table: 'trips',
+        column: 'sos_status',
+        definition: "TEXT NOT NULL DEFAULT 'none'",
+      );
+      await _addColumnIfMissing(
+        db,
+        table: 'trips',
+        column: 'sos_triggered_at_utc',
+        definition: 'TEXT',
+      );
+      await _addColumnIfMissing(
+        db,
+        table: 'trips',
+        column: 'sos_resolved_at_utc',
+        definition: 'TEXT',
+      );
+      await _addColumnIfMissing(
+        db,
+        table: 'trips',
+        column: 'sos_resolution_note',
+        definition: 'TEXT',
       );
     }
   }

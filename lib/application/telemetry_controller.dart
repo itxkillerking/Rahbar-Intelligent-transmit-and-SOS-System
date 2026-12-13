@@ -288,6 +288,8 @@ class TelemetryController extends StateNotifier<TelemetryState> {
   bool _gpsOutageRecorded = false;
   bool _isHandlingReroute = false;
   String? _lastRecordedSosEmergencyId;
+  String? _lastResolvedSosEmergencyId;
+  String? _lastSosTripId;
   DateTime? _lastLiveSyncAtUtc;
 
   late final TrackingPersistenceRepository _persistence;
@@ -387,6 +389,9 @@ class TelemetryController extends StateNotifier<TelemetryState> {
             prevStatus == EmergencyStatus.awaitingConfirmation;
         if (isActivatedNow && wasInactive) {
           unawaited(recordSosActivationEvent(emergencyId: active.emergencyId));
+        } else if (status == EmergencyStatus.resolved &&
+            prevStatus != EmergencyStatus.resolved) {
+          unawaited(recordSosResolvedEvent(emergencyId: active.emergencyId));
         }
       });
     } catch (_) {
@@ -1407,6 +1412,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     if (!state.isTrackingActive && !state.isTrackingPaused) return;
 
     _lastRecordedSosEmergencyId = emergencyId;
+    _lastSosTripId = tripId;
     final ownerId = _activeOwnerUserId ?? 'local_anonymous';
     final fix = state.displayFix ?? await _locationService.getSingleFix();
     if (!mounted || state.activeTripId != tripId) return;
@@ -1429,6 +1435,50 @@ class TelemetryController extends StateNotifier<TelemetryState> {
           pendingOutboxCount: pending,
           tripHistory: history,
           isActiveTripSosLocked: true,
+        );
+      }
+      return evt;
+    });
+
+    if (created.latitude != null && created.longitude != null) {
+      await _resolveAndApplyEventLabel(created);
+    }
+    if (mounted && state.networkStatus != NetworkStatus.offline) {
+      unawaited(syncPendingRecords());
+    }
+  }
+
+  Future<void> recordSosResolvedEvent({
+    required String emergencyId,
+    String resolutionNote = 'Resolved by user',
+  }) async {
+    if (!mounted) return;
+    if (_lastResolvedSosEmergencyId == emergencyId) return;
+    final tripId = state.activeTripId ?? _lastSosTripId;
+    if (tripId == null) return;
+
+    _lastResolvedSosEmergencyId = emergencyId;
+    final ownerId = _activeOwnerUserId ?? 'local_anonymous';
+    final fix = state.displayFix;
+
+    final created = await _enqueueDbWrite(() async {
+      final evt = await _persistence.appendTripEvent(
+        tripId: tripId,
+        ownerUserId: ownerId,
+        eventType: TripEventType.sosResolved,
+        fix: fix,
+        newValue: resolutionNote,
+        extraPayload: <String, dynamic>{
+          'emergency_id': emergencyId,
+          'resolution_note': resolutionNote,
+        },
+      );
+      final pending = await _persistence.countPendingOutbox();
+      final history = await _persistence.loadTripHistory(limit: 25);
+      if (mounted) {
+        state = state.copyWith(
+          pendingOutboxCount: pending,
+          tripHistory: history,
         );
       }
       return evt;

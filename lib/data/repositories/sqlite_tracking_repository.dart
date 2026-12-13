@@ -27,6 +27,7 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
     'gps_restored',
     'movement_stopped',
     'movement_resumed',
+    'sos_resolved',
   ];
 
   static const Duration _baseRetryDelay = Duration(seconds: 30);
@@ -406,6 +407,76 @@ class SqliteTrackingRepository implements TrackingPersistenceRepository {
         payload: event.toOutboxPayload(),
         timestampUtc: nowUtc,
       );
+
+      if (eventType == TripEventType.sosActivated ||
+          eventType == TripEventType.sosResolved) {
+        final existingRows = await txn.query(
+          'trips',
+          where: 'trip_id = ?',
+          whereArgs: [tripId],
+          limit: 1,
+        );
+        if (existingRows.isNotEmpty) {
+          final existing = TripRecord.fromMap(existingRows.first);
+          final nextTriggeredAt = existing.sosTriggeredAtUtc ?? eventTimeUtc;
+          final nextResolvedAt = eventType == TripEventType.sosResolved
+              ? eventTimeUtc
+              : existing.sosResolvedAtUtc;
+          final nextStatus = eventType == TripEventType.sosResolved
+              ? TripSosStatus.resolved
+              : TripSosStatus.active;
+          final nextNote = eventType == TripEventType.sosResolved
+              ? (newValue ?? existing.sosResolutionNote)
+              : existing.sosResolutionNote;
+
+          await txn.update(
+            'trips',
+            {
+              'is_sos_locked': 1,
+              'sos_status': nextStatus.dbValue,
+              'sos_triggered_at_utc': nextTriggeredAt.toUtc().toIso8601String(),
+              'sos_resolved_at_utc':
+                  nextResolvedAt?.toUtc().toIso8601String(),
+              'sos_resolution_note': nextNote,
+              'updated_at_utc': nowUtc.toIso8601String(),
+            },
+            where: 'trip_id = ?',
+            whereArgs: [tripId],
+          );
+
+          final updatedTrip = TripRecord(
+            tripId: existing.tripId,
+            ownerUserId: existing.ownerUserId,
+            status: existing.status,
+            startedAtUtc: existing.startedAtUtc,
+            endedAtUtc: existing.endedAtUtc,
+            originLat: existing.originLat,
+            originLng: existing.originLng,
+            originLabel: existing.originLabel,
+            destinationLat: existing.destinationLat,
+            destinationLng: existing.destinationLng,
+            destinationLabel: existing.destinationLabel,
+            currentRouteVersion: existing.currentRouteVersion,
+            offlinePackageId: existing.offlinePackageId,
+            isAutoTrip: existing.isAutoTrip,
+            isSosLocked: true,
+            sosStatus: nextStatus,
+            sosTriggeredAtUtc: nextTriggeredAt,
+            sosResolvedAtUtc: nextResolvedAt,
+            sosResolutionNote: nextNote,
+            createdAtUtc: existing.createdAtUtc,
+            updatedAtUtc: nowUtc,
+          );
+          await _insertOutboxRecord(
+            txn,
+            entityType: OutboxEntityType.trip,
+            entityId: updatedTrip.tripId,
+            tripId: tripId,
+            payload: updatedTrip.toOutboxPayload(operation: 'update'),
+            timestampUtc: nowUtc,
+          );
+        }
+      }
     });
 
     return event;

@@ -69,7 +69,8 @@ enum TripEventType {
   gpsRestored('gps_restored'),
   movementStopped('movement_stopped'),
   movementResumed('movement_resumed'),
-  sosActivated('sos_activated');
+  sosActivated('sos_activated'),
+  sosResolved('sos_resolved');
 
   final String dbValue;
   const TripEventType(this.dbValue);
@@ -79,6 +80,22 @@ enum TripEventType {
       if (type.dbValue == value) return type;
     }
     return TripEventType.tripStopped;
+  }
+}
+
+enum TripSosStatus {
+  none('none'),
+  active('active'),
+  resolved('resolved');
+
+  final String dbValue;
+  const TripSosStatus(this.dbValue);
+
+  static TripSosStatus fromDbValue(String? value) {
+    for (final status in TripSosStatus.values) {
+      if (status.dbValue == value) return status;
+    }
+    return TripSosStatus.none;
   }
 }
 
@@ -98,6 +115,10 @@ class TripRecord {
   final String? offlinePackageId;
   final bool isAutoTrip;
   final bool isSosLocked;
+  final TripSosStatus sosStatus;
+  final DateTime? sosTriggeredAtUtc;
+  final DateTime? sosResolvedAtUtc;
+  final String? sosResolutionNote;
   final DateTime createdAtUtc;
   final DateTime updatedAtUtc;
 
@@ -117,9 +138,15 @@ class TripRecord {
     this.offlinePackageId,
     this.isAutoTrip = false,
     this.isSosLocked = false,
+    this.sosStatus = TripSosStatus.none,
+    this.sosTriggeredAtUtc,
+    this.sosResolvedAtUtc,
+    this.sosResolutionNote,
     required this.createdAtUtc,
     required this.updatedAtUtc,
   });
+
+  bool get hasSos => sosStatus != TripSosStatus.none || isSosLocked;
 
   Map<String, Object?> toMap() {
     return {
@@ -138,6 +165,10 @@ class TripRecord {
       'offline_package_id': offlinePackageId,
       'is_auto_trip': isAutoTrip ? 1 : 0,
       'is_sos_locked': isSosLocked ? 1 : 0,
+      'sos_status': sosStatus.dbValue,
+      'sos_triggered_at_utc': sosTriggeredAtUtc?.toUtc().toIso8601String(),
+      'sos_resolved_at_utc': sosResolvedAtUtc?.toUtc().toIso8601String(),
+      'sos_resolution_note': sosResolutionNote,
       'created_at_utc': createdAtUtc.toUtc().toIso8601String(),
       'updated_at_utc': updatedAtUtc.toUtc().toIso8601String(),
     };
@@ -159,6 +190,12 @@ class TripRecord {
       'destination_label': destinationLabel,
       'current_route_version': currentRouteVersion,
       'offline_package_id': offlinePackageId,
+      'sos_status': sosStatus.dbValue,
+      if (sosTriggeredAtUtc != null)
+        'sos_triggered_at_utc': sosTriggeredAtUtc!.toUtc().toIso8601String(),
+      if (sosResolvedAtUtc != null)
+        'sos_resolved_at_utc': sosResolvedAtUtc!.toUtc().toIso8601String(),
+      if (sosResolutionNote != null) 'sos_resolution_note': sosResolutionNote,
       'created_at_utc': createdAtUtc.toUtc().toIso8601String(),
       'updated_at_utc': updatedAtUtc.toUtc().toIso8601String(),
     };
@@ -166,6 +203,11 @@ class TripRecord {
 
   factory TripRecord.fromMap(Map<String, Object?> map) {
     final endedStr = map['ended_at_utc'] as String?;
+    final sosTriggeredStr = map['sos_triggered_at_utc'] as String?;
+    final sosResolvedStr = map['sos_resolved_at_utc'] as String?;
+    final sosLocked = ((map['is_sos_locked'] as num?)?.toInt() ?? 0) == 1;
+    final parsedSosStatus =
+        TripSosStatus.fromDbValue(map['sos_status'] as String?);
     return TripRecord(
       tripId: map['trip_id'] as String,
       ownerUserId: map['owner_user_id'] as String,
@@ -181,7 +223,15 @@ class TripRecord {
       currentRouteVersion: (map['current_route_version'] as num?)?.toInt() ?? 0,
       offlinePackageId: map['offline_package_id'] as String?,
       isAutoTrip: ((map['is_auto_trip'] as num?)?.toInt() ?? 0) == 1,
-      isSosLocked: ((map['is_sos_locked'] as num?)?.toInt() ?? 0) == 1,
+      isSosLocked: sosLocked,
+      sosStatus: (parsedSosStatus == TripSosStatus.none && sosLocked)
+          ? TripSosStatus.active
+          : parsedSosStatus,
+      sosTriggeredAtUtc:
+          sosTriggeredStr != null ? DateTime.parse(sosTriggeredStr).toUtc() : null,
+      sosResolvedAtUtc:
+          sosResolvedStr != null ? DateTime.parse(sosResolvedStr).toUtc() : null,
+      sosResolutionNote: map['sos_resolution_note'] as String?,
       createdAtUtc: DateTime.parse(map['created_at_utc'] as String).toUtc(),
       updatedAtUtc: DateTime.parse(map['updated_at_utc'] as String).toUtc(),
     );
@@ -544,4 +594,52 @@ class TripHistorySummary {
     this.events = const [],
     this.routes = const [],
   });
+
+  DateTime? get effectiveSosTriggeredAtUtc {
+    if (trip.sosTriggeredAtUtc != null) return trip.sosTriggeredAtUtc;
+    for (final evt in events) {
+      if (evt.eventType == TripEventType.sosActivated) {
+        return evt.occurredAtUtc;
+      }
+    }
+    return null;
+  }
+
+  DateTime? get effectiveSosResolvedAtUtc {
+    if (trip.sosResolvedAtUtc != null) return trip.sosResolvedAtUtc;
+    DateTime? latestResolved;
+    for (final evt in events) {
+      if (evt.eventType == TripEventType.sosResolved) {
+        latestResolved = evt.occurredAtUtc;
+      }
+    }
+    return latestResolved;
+  }
+
+  TripSosStatus get effectiveSosStatus {
+    final resolvedAt = effectiveSosResolvedAtUtc;
+    DateTime? latestActivated;
+    for (final evt in events) {
+      if (evt.eventType == TripEventType.sosActivated) {
+        latestActivated = evt.occurredAtUtc;
+      }
+    }
+    latestActivated ??= trip.sosTriggeredAtUtc;
+
+    if (resolvedAt != null &&
+        (latestActivated == null || !latestActivated.isAfter(resolvedAt))) {
+      return TripSosStatus.resolved;
+    }
+    if (trip.sosStatus == TripSosStatus.resolved) {
+      return TripSosStatus.resolved;
+    }
+    if (trip.sosStatus == TripSosStatus.active ||
+        latestActivated != null ||
+        trip.isSosLocked) {
+      return TripSosStatus.active;
+    }
+    return TripSosStatus.none;
+  }
+
+  bool get hasSos => effectiveSosStatus != TripSosStatus.none;
 }

@@ -19,6 +19,40 @@ async def lifespan(app: FastAPI):
                         "ALTER TABLE guardian_links ADD COLUMN IF NOT EXISTS ward_relationship_label VARCHAR(64)"
                     )
                 )
+                await conn.execute(
+                    text(
+                        "ALTER TABLE trips ADD COLUMN IF NOT EXISTS sos_status VARCHAR(20) NOT NULL DEFAULT 'none'"
+                    )
+                )
+                await conn.execute(
+                    text(
+                        "ALTER TABLE trips ADD COLUMN IF NOT EXISTS sos_triggered_at_utc TIMESTAMPTZ"
+                    )
+                )
+                await conn.execute(
+                    text(
+                        "ALTER TABLE trips ADD COLUMN IF NOT EXISTS sos_resolved_at_utc TIMESTAMPTZ"
+                    )
+                )
+                await conn.execute(
+                    text(
+                        "ALTER TABLE trips ADD COLUMN IF NOT EXISTS sos_resolution_note VARCHAR(255)"
+                    )
+                )
+                await conn.execute(
+                    text(
+                        "ALTER TABLE trip_events DROP CONSTRAINT IF EXISTS ck_trip_events_type"
+                    )
+                )
+                await conn.execute(
+                    text(
+                        "ALTER TABLE trip_events ADD CONSTRAINT ck_trip_events_type CHECK "
+                        "(event_type IN ('trip_started', 'destination_changed', 'route_deviation', "
+                        "'route_recalculated', 'trip_paused', 'trip_resumed', 'trip_stopped', "
+                        "'trip_completed', 'network_lost', 'network_restored', 'gps_lost', "
+                        "'gps_restored', 'movement_stopped', 'movement_resumed', 'sos_activated', 'sos_resolved'))"
+                    )
+                )
         except Exception as exc:
             logger.warning(f"Startup schema guard failed (continuing): {exc}")
     yield

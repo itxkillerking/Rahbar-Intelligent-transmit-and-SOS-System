@@ -14,6 +14,8 @@ from app.schemas.trip import (
     TripEventBatchRequest,
     TripPatchRequest,
     TripRouteBatchRequest,
+    TripSosEventSummarySchema,
+    TripSummaryResponse,
     TripUpsertRequest,
 )
 
@@ -106,6 +108,18 @@ class TripSyncService:
             )
             if payload.offline_package_id is not None:
                 existing.offline_package_id = payload.offline_package_id
+            if payload.sos_triggered_at_utc is not None and (
+                getattr(existing, "sos_triggered_at_utc", None) is None
+                or payload.sos_triggered_at_utc < existing.sos_triggered_at_utc
+            ):
+                existing.sos_triggered_at_utc = payload.sos_triggered_at_utc
+            if payload.sos_resolved_at_utc is not None:
+                existing.sos_resolved_at_utc = payload.sos_resolved_at_utc
+            if payload.sos_resolution_note and payload.sos_resolution_note.strip():
+                existing.sos_resolution_note = payload.sos_resolution_note.strip()
+            if payload.sos_status is not None and payload.sos_status != "none":
+                if getattr(existing, "sos_status", "none") != "resolved" or payload.sos_status == "resolved":
+                    existing.sos_status = payload.sos_status
             existing.client_updated_at_utc = incoming_updated
             existing.updated_at = datetime.now(timezone.utc)
 
@@ -134,6 +148,14 @@ class TripSyncService:
             ),
             current_route_version=payload.current_route_version,
             offline_package_id=payload.offline_package_id,
+            sos_status=payload.sos_status or "none",
+            sos_triggered_at_utc=payload.sos_triggered_at_utc,
+            sos_resolved_at_utc=payload.sos_resolved_at_utc,
+            sos_resolution_note=(
+                payload.sos_resolution_note.strip()
+                if payload.sos_resolution_note
+                else None
+            ),
             client_created_at_utc=payload.created_at_utc,
             client_updated_at_utc=payload.updated_at_utc,
         )
@@ -187,6 +209,18 @@ class TripSyncService:
             )
         if payload.offline_package_id is not None:
             trip.offline_package_id = payload.offline_package_id
+        if payload.sos_triggered_at_utc is not None and (
+            getattr(trip, "sos_triggered_at_utc", None) is None
+            or payload.sos_triggered_at_utc < trip.sos_triggered_at_utc
+        ):
+            trip.sos_triggered_at_utc = payload.sos_triggered_at_utc
+        if payload.sos_resolved_at_utc is not None:
+            trip.sos_resolved_at_utc = payload.sos_resolved_at_utc
+        if payload.sos_resolution_note and payload.sos_resolution_note.strip():
+            trip.sos_resolution_note = payload.sos_resolution_note.strip()
+        if payload.sos_status is not None and payload.sos_status != "none":
+            if getattr(trip, "sos_status", "none") != "resolved" or payload.sos_status == "resolved":
+                trip.sos_status = payload.sos_status
 
         trip.updated_at = datetime.now(timezone.utc)
         await self.db.commit()
@@ -302,7 +336,7 @@ class TripSyncService:
         trip_id: UUID,
         payload: TripEventBatchRequest,
     ) -> BatchAckResponse:
-        await self._require_owned_trip(user, trip_id)
+        trip = await self._require_owned_trip(user, trip_id)
 
         event_ids = [item.event_id for item in payload.events]
         stmt = select(TripEvent).where(TripEvent.event_id.in_(event_ids))
@@ -379,6 +413,23 @@ class TripSyncService:
             self.db.add(event)
             batch_seen_ids.add(eid)
             accepted_ids.append(eid)
+
+            if item.event_type == "sos_activated":
+                if (
+                    getattr(trip, "sos_triggered_at_utc", None) is None
+                    or item.occurred_at_utc < trip.sos_triggered_at_utc
+                ):
+                    trip.sos_triggered_at_utc = item.occurred_at_utc
+                resolved_at = getattr(trip, "sos_resolved_at_utc", None)
+                if resolved_at is None or item.occurred_at_utc > resolved_at:
+                    trip.sos_status = "active"
+            elif item.event_type == "sos_resolved":
+                if getattr(trip, "sos_triggered_at_utc", None) is None:
+                    trip.sos_triggered_at_utc = item.occurred_at_utc
+                trip.sos_status = "resolved"
+                trip.sos_resolved_at_utc = item.occurred_at_utc
+                if item.new_value and item.new_value.strip():
+                    trip.sos_resolution_note = item.new_value.strip()
 
         await self.db.commit()
         return BatchAckResponse(
@@ -485,7 +536,87 @@ class TripSyncService:
             rejected=rejected,
         )
 
-    async def list_trips(self, user: User, limit: int = 25) -> list[Trip]:
+    def _build_trip_summary_response(
+        self,
+        trip: Trip,
+        sos_events: list[TripEvent],
+    ) -> TripSummaryResponse:
+        ordered_sos = sorted(
+            sos_events,
+            key=lambda e: (e.occurred_at_utc, str(e.event_id)),
+        )
+        activated_events = [e for e in ordered_sos if e.event_type == "sos_activated"]
+        resolved_events = [e for e in ordered_sos if e.event_type == "sos_resolved"]
+
+        triggered_at = getattr(trip, "sos_triggered_at_utc", None) or (
+            activated_events[0].occurred_at_utc if activated_events else None
+        )
+        resolved_at = getattr(trip, "sos_resolved_at_utc", None) or (
+            resolved_events[-1].occurred_at_utc if resolved_events else None
+        )
+        latest_act_at = (
+            activated_events[-1].occurred_at_utc if activated_events else triggered_at
+        )
+
+        db_sos_status = getattr(trip, "sos_status", None) or "none"
+        if resolved_at is not None and (
+            latest_act_at is None or not latest_act_at > resolved_at
+        ):
+            effective_status = "resolved"
+        elif db_sos_status == "resolved":
+            effective_status = "resolved"
+        elif db_sos_status == "active" or activated_events:
+            effective_status = "active"
+        else:
+            effective_status = "none"
+
+        if triggered_at is None and effective_status == "resolved":
+            triggered_at = resolved_at
+
+        has_sos = effective_status != "none" or bool(ordered_sos)
+        resolution_note = getattr(trip, "sos_resolution_note", None)
+        if not resolution_note and resolved_events:
+            resolution_note = resolved_events[-1].new_value
+
+        sos_items = [
+            TripSosEventSummarySchema(
+                event_id=evt.event_id,
+                event_type=evt.event_type,
+                occurred_at_utc=evt.occurred_at_utc,
+                place_label=(
+                    evt.place_label
+                    if evt.label_source != "temporary_display"
+                    else None
+                ),
+                note=evt.new_value,
+            )
+            for evt in ordered_sos
+        ]
+
+        return TripSummaryResponse(
+            trip_id=trip.trip_id,
+            owner_user_id=trip.owner_user_id,
+            status=trip.status,
+            started_at_utc=trip.started_at_utc,
+            ended_at_utc=trip.ended_at_utc,
+            origin_label=trip.origin_label,
+            destination_label=trip.destination_label,
+            current_route_version=trip.current_route_version,
+            offline_package_id=trip.offline_package_id,
+            has_sos=has_sos,
+            sos_status=effective_status,  # type: ignore[arg-type]
+            sos_triggered_at_utc=triggered_at,
+            sos_resolved_at_utc=resolved_at,
+            sos_resolution_note=resolution_note,
+            sos_events=sos_items,
+            client_updated_at_utc=trip.client_updated_at_utc,
+        )
+
+    async def list_trips(
+        self,
+        user: User,
+        limit: int = 25,
+    ) -> list[TripSummaryResponse]:
         stmt = (
             select(Trip)
             .where(Trip.owner_user_id == user.id)
@@ -493,7 +624,28 @@ class TripSyncService:
             .limit(limit)
         )
         result = await self.db.execute(stmt)
-        return list(result.scalars().all())
+        trips = list(result.scalars().all())
+        if not trips:
+            return []
+
+        trip_ids = [t.trip_id for t in trips]
+        sos_res = await self.db.execute(
+            select(TripEvent).where(
+                TripEvent.trip_id.in_(trip_ids),
+                TripEvent.event_type.in_(["sos_activated", "sos_resolved"]),
+            )
+        )
+        sos_by_trip: dict[str, list[TripEvent]] = {}
+        for evt in sos_res.scalars().all():
+            sos_by_trip.setdefault(str(evt.trip_id), []).append(evt)
+
+        return [
+            self._build_trip_summary_response(
+                trip,
+                sos_by_trip.get(str(trip.trip_id), []),
+            )
+            for trip in trips
+        ]
 
     async def get_trip_detail(self, user: User, trip_id: UUID) -> dict:
         trip = await self._require_owned_trip(user, trip_id)
@@ -513,9 +665,16 @@ class TripSyncService:
                 select(func.count()).select_from(TripRoute).where(TripRoute.trip_id == trip_id)
             )
         ).scalar_one()
+        sos_res = await self.db.execute(
+            select(TripEvent).where(
+                TripEvent.trip_id == trip_id,
+                TripEvent.event_type.in_(["sos_activated", "sos_resolved"]),
+            )
+        )
+        sos_events = list(sos_res.scalars().all())
 
         return {
-            "trip": trip,
+            "trip": self._build_trip_summary_response(trip, sos_events),
             "point_count": point_count,
             "event_count": event_count,
             "route_count": route_count,
