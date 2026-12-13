@@ -11,6 +11,7 @@ from app.schemas.guardian import (
     EmergencyContactCreate,
     EmergencyContactResponse,
     GuardianInviteCreate,
+    GuardianLinkLabelUpdate,
     GuardianLinkResponse,
     GuardianLookupPreview,
     GuardianLookupRequest,
@@ -77,6 +78,22 @@ async def respond_to_guardian_request(
         caller=current_user,
         link_id=link_id,
         action=payload.action,
+        ward_relationship_label=payload.ward_relationship_label,
+    )
+
+
+@router.patch("/links/{link_id}", response_model=GuardianLinkResponse)
+@router.patch("/links/{link_id}/label", response_model=GuardianLinkResponse)
+async def update_guardian_link_label(
+    link_id: UUID,
+    payload: GuardianLinkLabelUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await GuardianService(db).update_ward_relationship_label(
+        caller=current_user,
+        link_id=link_id,
+        ward_relationship_label=payload.ward_relationship_label,
     )
 
 

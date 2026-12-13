@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:rahbar/application/guardian_controller.dart';
 import 'package:rahbar/application/navigation_controller.dart';
 
 import 'package:rahbar/presentation/home/home_screen.dart';
@@ -48,6 +51,13 @@ class _AppShellState extends ConsumerState<AppShell> {
                 currentIndex: currentIndex,
                 onTap: (index) {
                   ref.read(appShellIndexProvider.notifier).state = index;
+                  if (index == 2 && ref.exists(guardianControllerProvider)) {
+                    unawaited(
+                      ref
+                          .read(guardianControllerProvider.notifier)
+                          .loadOverview(silent: true),
+                    );
+                  }
                 },
               ),
             ),

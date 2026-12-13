@@ -102,6 +102,7 @@ class _FakeGuardianRepository implements GuardianRepository {
   Future<GuardianLinkItem> respondToRequest({
     required String linkId,
     required String action,
+    String? wardRelationshipLabel,
   }) async {
     final idx = incomingRequests.indexWhere((r) => r.id == linkId);
     final req = incomingRequests.removeAt(idx);
@@ -114,6 +115,8 @@ class _FakeGuardianRepository implements GuardianRepository {
       counterpartAccountNumber: req.counterpartAccountNumber,
       maskedPhone: req.maskedPhone,
       relationship: req.relationship,
+      wardRelationshipLabel: wardRelationshipLabel ?? req.wardRelationshipLabel,
+      counterpartProfile: req.counterpartProfile,
       status: action == 'accept'
           ? GuardianLinkStatus.accepted
           : GuardianLinkStatus.rejected,
@@ -124,6 +127,33 @@ class _FakeGuardianRepository implements GuardianRepository {
     if (action == 'accept') {
       watchedWards.add(updated);
     }
+    return updated;
+  }
+
+  @override
+  Future<GuardianLinkItem> updateWardRelationshipLabel({
+    required String linkId,
+    required String wardRelationshipLabel,
+  }) async {
+    final idx = watchedWards.indexWhere((w) => w.id == linkId);
+    final w = watchedWards[idx];
+    final updated = GuardianLinkItem(
+      id: w.id,
+      requesterUserId: w.requesterUserId,
+      guardianUserId: w.guardianUserId,
+      counterpartUserId: w.counterpartUserId,
+      counterpartName: w.counterpartName,
+      counterpartAccountNumber: w.counterpartAccountNumber,
+      maskedPhone: w.maskedPhone,
+      relationship: w.relationship,
+      wardRelationshipLabel: wardRelationshipLabel,
+      counterpartProfile: w.counterpartProfile,
+      status: w.status,
+      isPrimary: w.isPrimary,
+      createdAt: w.createdAt,
+      respondedAt: w.respondedAt,
+    );
+    watchedWards[idx] = updated;
     return updated;
   }
 

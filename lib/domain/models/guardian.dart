@@ -98,6 +98,46 @@ class GuardianLookupPreview {
   }
 }
 
+class CounterpartProfileSummary {
+  final String? fullName;
+  final String rahbarAccountNumber;
+  final String? phoneNumber;
+  final String? city;
+  final String? province;
+  final String? bloodGroup;
+
+  const CounterpartProfileSummary({
+    this.fullName,
+    required this.rahbarAccountNumber,
+    this.phoneNumber,
+    this.city,
+    this.province,
+    this.bloodGroup,
+  });
+
+  factory CounterpartProfileSummary.fromJson(Map<String, dynamic> json) {
+    return CounterpartProfileSummary(
+      fullName: json['full_name']?.toString(),
+      rahbarAccountNumber: (json['rahbar_account_number'] ?? '').toString(),
+      phoneNumber: json['phone_number']?.toString(),
+      city: json['city']?.toString(),
+      province: json['province']?.toString(),
+      bloodGroup: json['blood_group']?.toString(),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      if (fullName != null) 'full_name': fullName,
+      'rahbar_account_number': rahbarAccountNumber,
+      if (phoneNumber != null) 'phone_number': phoneNumber,
+      if (city != null) 'city': city,
+      if (province != null) 'province': province,
+      if (bloodGroup != null) 'blood_group': bloodGroup,
+    };
+  }
+}
+
 class GuardianLinkItem {
   final String id;
   final String requesterUserId;
@@ -108,6 +148,8 @@ class GuardianLinkItem {
   final String maskedPhone;
   final String? smsPhoneNumber;
   final String relationship;
+  final String? wardRelationshipLabel;
+  final CounterpartProfileSummary? counterpartProfile;
   final GuardianLinkStatus status;
   final bool isPrimary;
   final DateTime createdAt;
@@ -123,6 +165,8 @@ class GuardianLinkItem {
     required this.maskedPhone,
     this.smsPhoneNumber,
     required this.relationship,
+    this.wardRelationshipLabel,
+    this.counterpartProfile,
     required this.status,
     required this.isPrimary,
     required this.createdAt,
@@ -131,6 +175,14 @@ class GuardianLinkItem {
 
   bool get isAccepted => status == GuardianLinkStatus.accepted;
   bool get isPending => status == GuardianLinkStatus.pending;
+
+  /// Label chosen by the guardian for a protected ward (never reuses the
+  /// ward's outgoing label such as "Mother" for the guardian).
+  String get guardianViewLabel {
+    final custom = wardRelationshipLabel?.trim();
+    if (custom != null && custom.isNotEmpty) return custom;
+    return 'Protected Member';
+  }
 
   Guardian toLegacyGuardian() {
     return Guardian(
@@ -144,6 +196,7 @@ class GuardianLinkItem {
   }
 
   factory GuardianLinkItem.fromJson(Map<String, dynamic> json) {
+    final rawProfile = json['counterpart_profile'];
     return GuardianLinkItem(
       id: (json['id'] ?? '').toString(),
       requesterUserId: (json['requester_user_id'] ?? '').toString(),
@@ -156,6 +209,10 @@ class GuardianLinkItem {
       maskedPhone: (json['counterpart_masked_phone'] ?? '***').toString(),
       smsPhoneNumber: json['sms_phone_number']?.toString(),
       relationship: (json['relationship'] ?? '').toString(),
+      wardRelationshipLabel: json['ward_relationship_label']?.toString(),
+      counterpartProfile: rawProfile is Map<String, dynamic>
+          ? CounterpartProfileSummary.fromJson(rawProfile)
+          : null,
       status: GuardianLinkStatus.fromApi(json['status']?.toString()),
       isPrimary: json['is_primary'] == true,
       createdAt: DateTime.parse(json['created_at'] as String).toUtc(),
@@ -176,6 +233,10 @@ class GuardianLinkItem {
       'counterpart_masked_phone': maskedPhone,
       if (smsPhoneNumber != null) 'sms_phone_number': smsPhoneNumber,
       'relationship': relationship,
+      if (wardRelationshipLabel != null)
+        'ward_relationship_label': wardRelationshipLabel,
+      if (counterpartProfile != null)
+        'counterpart_profile': counterpartProfile!.toJson(),
       'status': status.apiValue,
       'is_primary': isPrimary,
       'created_at': createdAt.toUtc().toIso8601String(),
@@ -454,6 +515,7 @@ class WardLiveSummary {
   final String targetUserId;
   final String targetDisplayName;
   final String rahbarAccountNumber;
+  final String? wardRelationshipLabel;
   final WardSharingStatus sharingStatus;
   final bool isSosActive;
   final bool liveShareEnabled;
@@ -466,6 +528,7 @@ class WardLiveSummary {
     required this.targetUserId,
     required this.targetDisplayName,
     required this.rahbarAccountNumber,
+    this.wardRelationshipLabel,
     required this.sharingStatus,
     required this.isSosActive,
     required this.liveShareEnabled,
@@ -484,6 +547,7 @@ class WardLiveSummary {
       targetDisplayName:
           (json['target_display_name'] ?? 'RAHBAR User').toString(),
       rahbarAccountNumber: (json['rahbar_account_number'] ?? '').toString(),
+      wardRelationshipLabel: json['ward_relationship_label']?.toString(),
       sharingStatus:
           WardSharingStatus.fromApi(json['sharing_status']?.toString()),
       isSosActive: json['is_sos_active'] == true,

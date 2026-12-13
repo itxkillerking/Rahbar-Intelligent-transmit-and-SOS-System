@@ -33,6 +33,7 @@ class GuardianLink(Base):
         index=True,
     )
     relationship = Column(String(64), nullable=False)
+    ward_relationship_label = Column(String(64), nullable=True)
     status = Column(
         String(20),
         nullable=False,

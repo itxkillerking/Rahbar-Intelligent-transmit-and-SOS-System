@@ -10,6 +10,7 @@ from app.domain.entities.guardian import EmergencyContact, GuardianLink
 from app.domain.entities.profile import UserProfile
 from app.domain.entities.user import User, generate_rahbar_account_number
 from app.schemas.guardian import (
+    CounterpartProfileSummary,
     EmergencyContactCreate,
     EmergencyContactResponse,
     GuardianLinkResponse,
@@ -164,6 +165,22 @@ class GuardianService:
             if link.status == "accepted" and counterpart is not None
             else None
         )
+        profile_summary = (
+            CounterpartProfileSummary(
+                full_name=(
+                    profile.full_name.strip()
+                    if profile is not None and profile.full_name
+                    else None
+                ),
+                rahbar_account_number=account_num,
+                phone_number=counterpart.phone_number,
+                city=profile.city if profile is not None else None,
+                province=profile.province if profile is not None else None,
+                blood_group=profile.blood_group if profile is not None else None,
+            )
+            if counterpart is not None
+            else None
+        )
         return GuardianLinkResponse(
             id=link.id,
             requester_user_id=link.requester_user_id,
@@ -174,6 +191,8 @@ class GuardianService:
             counterpart_masked_phone=masked_phone,
             sms_phone_number=sms_phone,
             relationship=link.relationship,
+            ward_relationship_label=getattr(link, "ward_relationship_label", None),
+            counterpart_profile=profile_summary,
             status=link.status,  # type: ignore[arg-type]
             is_primary=link.is_primary,
             created_at=link.created_at,
@@ -413,6 +432,7 @@ class GuardianService:
         caller: User,
         link_id: UUID,
         action: str,
+        ward_relationship_label: str | None = None,
     ) -> GuardianLinkResponse:
         res = await self.db.execute(
             select(GuardianLink).where(GuardianLink.id == link_id)
@@ -438,8 +458,45 @@ class GuardianService:
 
         now = datetime.now(timezone.utc)
         link.status = "accepted" if action == "accept" else "rejected"
+        if action == "accept" and ward_relationship_label and ward_relationship_label.strip():
+            link.ward_relationship_label = ward_relationship_label.strip()
         link.responded_at = now
         link.updated_at = now
+        await self.db.commit()
+
+        users_by_id = await self._load_users_by_id([link.requester_user_id])
+        profiles_by_uid = await self._load_profiles_by_user_id([link.requester_user_id])
+        return self._to_link_response(
+            link,
+            counterpart_user_id=link.requester_user_id,
+            users_by_id=users_by_id,
+            profiles_by_uid=profiles_by_uid,
+        )
+
+    async def update_ward_relationship_label(
+        self,
+        caller: User,
+        link_id: UUID,
+        ward_relationship_label: str,
+    ) -> GuardianLinkResponse:
+        res = await self.db.execute(
+            select(GuardianLink).where(GuardianLink.id == link_id)
+        )
+        link = res.scalar_one_or_none()
+        if link is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Guardian link not found",
+            )
+
+        if str(link.guardian_user_id) != str(caller.id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the guardian can update this protected member label",
+            )
+
+        link.ward_relationship_label = ward_relationship_label.strip()
+        link.updated_at = datetime.now(timezone.utc)
         await self.db.commit()
 
         users_by_id = await self._load_users_by_id([link.requester_user_id])

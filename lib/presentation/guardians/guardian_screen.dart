@@ -8,6 +8,7 @@ import '../../application/auth/auth_controller.dart';
 import '../../application/guardian_controller.dart';
 import '../../application/guardian_offline_sms_controller.dart';
 import '../../application/locale_controller.dart';
+import '../../application/navigation_controller.dart';
 import '../../application/providers.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/guardian.dart';
@@ -27,15 +28,101 @@ class GuardianScreen extends ConsumerStatefulWidget {
   ConsumerState<GuardianScreen> createState() => _GuardianScreenState();
 }
 
-class _GuardianScreenState extends ConsumerState<GuardianScreen> {
+Future<void> showActionLoadingDialog(BuildContext context, String message) {
+  return showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    useRootNavigator: true,
+    builder: (_) => PopScope(
+      canPop: false,
+      child: AlertDialog(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+        ),
+        content: Row(
+          children: [
+            const SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.5,
+                color: AppTheme.pakistanGreen,
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Text(
+                message,
+                style: AppTheme.bodyStyle.copyWith(fontSize: 14),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+Future<void> showActionResultDialog(
+  BuildContext context, {
+  required bool success,
+  required String title,
+  required String message,
+}) {
+  return showDialog<void>(
+    context: context,
+    useRootNavigator: true,
+    builder: (dialogCtx) => AlertDialog(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+      ),
+      title: Row(
+        children: [
+          Icon(
+            success ? Icons.check_circle_rounded : Icons.error_outline_rounded,
+            color: success ? AppTheme.pakistanGreen : AppTheme.errorColor,
+            size: 24,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              title,
+              style: AppTheme.titleStyle.copyWith(fontSize: 16),
+            ),
+          ),
+        ],
+      ),
+      content: Text(
+        message,
+        style: AppTheme.bodyStyle.copyWith(fontSize: 13.5),
+      ),
+      actions: [
+        ElevatedButton(
+          onPressed: () => Navigator.of(dialogCtx).pop(),
+          style: ElevatedButton.styleFrom(
+            backgroundColor:
+                success ? AppTheme.pakistanGreen : AppTheme.errorColor,
+            foregroundColor: Colors.white,
+          ),
+          child: const Text('OK'),
+        ),
+      ],
+    ),
+  );
+}
+
+class _GuardianScreenState extends ConsumerState<GuardianScreen>
+    with WidgetsBindingObserver {
   static const int _maxConnections = 5;
   int _selectedTabIndex = 0;
   bool? _hasSmsPermissions;
   bool _isRequestingSmsPerms = false;
+  Timer? _pendingPollTimer;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(_checkSmsPermissions());
@@ -51,6 +138,73 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
         unawaited(ref.read(guardianControllerProvider.notifier).loadOverview());
       }
     });
+    _pendingPollTimer = Timer.periodic(
+      const Duration(seconds: 10),
+      _onPendingPollTick,
+    );
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _pendingPollTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      unawaited(
+        ref.read(guardianControllerProvider.notifier).loadOverview(silent: true),
+      );
+    }
+  }
+
+  void _onPendingPollTick(Timer _) {
+    if (!mounted) return;
+    final currentTab = ref.read(appShellIndexProvider);
+    // Standalone GuardianScreen (e.g. pushed directly or in widget tests) has
+    // appShellIndexProvider at 0; in AppShell, Guardians is index 2.
+    if (currentTab != 2 && currentTab != 0) return;
+    final gState = ref.read(guardianControllerProvider);
+    final hasPending =
+        gState.myGuardians.any((g) => g.isPending) ||
+        gState.incomingRequests.isNotEmpty;
+    if (hasPending && !gState.isLoading && !gState.isSubmitting) {
+      unawaited(
+        ref.read(guardianControllerProvider.notifier).loadOverview(silent: true),
+      );
+    }
+  }
+
+  Future<bool> _runWithFeedbackDialog({
+    required String loadingMessage,
+    required Future<bool> Function() action,
+    required String successTitle,
+    required String successMessage,
+    required String errorTitle,
+  }) async {
+    final rootNav = Navigator.of(context, rootNavigator: true);
+    unawaited(showActionLoadingDialog(context, loadingMessage));
+    bool ok = false;
+    try {
+      ok = await action();
+    } finally {
+      if (rootNav.mounted && rootNav.canPop()) {
+        rootNav.pop();
+      }
+    }
+    if (!mounted) return ok;
+    final err = ref.read(guardianControllerProvider).error;
+    await showActionResultDialog(
+      context,
+      success: ok,
+      title: ok ? successTitle : errorTitle,
+      message: ok
+          ? successMessage
+          : (err ?? 'Unable to complete action. Please try again.'),
+    );
+    return ok;
   }
 
   Future<void> _checkSmsPermissions() async {
@@ -101,6 +255,13 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(appShellIndexProvider, (prev, next) {
+      if (next == 2 && prev != 2 && mounted) {
+        unawaited(
+          ref.read(guardianControllerProvider.notifier).loadOverview(silent: true),
+        );
+      }
+    });
     final guardianState = ref.watch(guardianControllerProvider);
     final activeOfflineWardKeys = ref.watch(
       guardianOfflineSmsControllerProvider.select((m) => m.keys.join('|')),
@@ -677,7 +838,7 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                '${ward.counterpartAccountNumber} • ${ward.relationship}',
+                                '${ward.counterpartAccountNumber} • ${ward.guardianViewLabel}',
                                 style: AppTheme.captionStyle.copyWith(
                                   fontSize: 12,
                                 ),
@@ -686,6 +847,26 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
                               ),
                             ],
                           ),
+                        ),
+                        IconButton(
+                          tooltip: 'View Profile',
+                          icon: const Icon(
+                            Icons.person_outline_rounded,
+                            size: 20,
+                            color: AppTheme.pakistanGreen,
+                          ),
+                          onPressed: () =>
+                              _showCounterpartProfileDialog(ward, isUrdu),
+                        ),
+                        IconButton(
+                          tooltip: 'Edit Label',
+                          icon: const Icon(
+                            Icons.edit_outlined,
+                            size: 19,
+                            color: AppTheme.textSecondary,
+                          ),
+                          onPressed: () =>
+                              _openEditWardLabelFlow(ward, isUrdu),
                         ),
                       ],
                     ),
@@ -741,7 +922,7 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
                               builder: (_) => GuardianLiveViewerScreen(
                                 wardUserId: ward.requesterUserId,
                                 wardName: ward.counterpartName,
-                                relationship: ward.relationship,
+                                relationship: ward.guardianViewLabel,
                               ),
                             ),
                           );
@@ -884,10 +1065,22 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${req.counterpartAccountNumber} • ${req.relationship}',
+                      '${req.counterpartAccountNumber} • Requests you as ${req.relationship}',
                       style: AppTheme.captionStyle.copyWith(fontSize: 12),
                     ),
                   ],
+                ),
+              ),
+              TextButton.icon(
+                onPressed: () => _showCounterpartProfileDialog(req, isUrdu),
+                icon: const Icon(Icons.person_outline_rounded, size: 16),
+                label: const Text(
+                  'View Profile',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                ),
+                style: TextButton.styleFrom(
+                  foregroundColor: AppTheme.pakistanGreen,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
                 ),
               ),
             ],
@@ -899,9 +1092,15 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
                 child: OutlinedButton(
                   onPressed: isSubmitting
                       ? null
-                      : () => notifier.respondToRequest(
-                            linkId: req.id,
-                            action: 'reject',
+                      : () => _runWithFeedbackDialog(
+                            loadingMessage: 'Declining request...',
+                            action: () => notifier.respondToRequest(
+                              linkId: req.id,
+                              action: 'reject',
+                            ),
+                            successTitle: 'Request Declined',
+                            successMessage: 'Guardian request declined.',
+                            errorTitle: 'Decline Failed',
                           ),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: AppTheme.textSecondary,
@@ -917,10 +1116,7 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
                 child: ElevatedButton(
                   onPressed: isSubmitting
                       ? null
-                      : () => notifier.respondToRequest(
-                            linkId: req.id,
-                            action: 'accept',
-                          ),
+                      : () => _openAcceptWithLabelFlow(req, isUrdu, notifier),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppTheme.pakistanGreen,
                     foregroundColor: Colors.white,
@@ -1188,7 +1384,13 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
       ),
     );
     if (confirmed == true) {
-      await notifier.revokeLink(guardian.id);
+      await _runWithFeedbackDialog(
+        loadingMessage: 'Removing guardian...',
+        action: () => notifier.revokeLink(guardian.id),
+        successTitle: 'Guardian Removed',
+        successMessage: 'Guardian connection removed.',
+        errorTitle: 'Remove Failed',
+      );
     }
   }
 
@@ -1219,8 +1421,190 @@ class _GuardianScreenState extends ConsumerState<GuardianScreen> {
       ),
     );
     if (confirmed == true) {
-      await notifier.deleteEmergencyContact(contact.id);
+      await _runWithFeedbackDialog(
+        loadingMessage: 'Removing emergency contact...',
+        action: () => notifier.deleteEmergencyContact(contact.id),
+        successTitle: 'Contact Removed',
+        successMessage: 'Emergency contact removed.',
+        errorTitle: 'Delete Failed',
+      );
     }
+  }
+
+  Future<void> _showCounterpartProfileDialog(
+    GuardianLinkItem link,
+    bool isUrdu,
+  ) async {
+    final p = link.counterpartProfile;
+    final fullName = (p?.fullName?.trim().isNotEmpty == true)
+        ? p!.fullName!.trim()
+        : link.counterpartName;
+    final accountId = (p?.rahbarAccountNumber.trim().isNotEmpty == true)
+        ? p!.rahbarAccountNumber.trim()
+        : link.counterpartAccountNumber;
+    final phone = (p?.phoneNumber?.trim().isNotEmpty == true)
+        ? p!.phoneNumber!.trim()
+        : link.maskedPhone;
+    final locationParts = <String>[
+      if (p?.city?.trim().isNotEmpty == true) p!.city!.trim(),
+      if (p?.province?.trim().isNotEmpty == true) p!.province!.trim(),
+    ];
+    final cityText = locationParts.join(', ');
+    final bloodGroup = p?.bloodGroup?.trim() ?? '';
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppTheme.cornerRadiusMd),
+        ),
+        title: Row(
+          children: [
+            CircleAvatar(
+              radius: 18,
+              backgroundColor: AppTheme.lightGreenSurface,
+              child: Text(
+                fullName.isNotEmpty ? fullName[0].toUpperCase() : '?',
+                style: const TextStyle(
+                  color: AppTheme.pakistanGreen,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Member Profile',
+                style: AppTheme.titleStyle.copyWith(fontSize: 16.5),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _profileDetailRow('Full Name', fullName),
+            _profileDetailRow('RAHBAR ID', accountId),
+            _profileDetailRow('Phone', phone),
+            if (cityText.isNotEmpty) _profileDetailRow('Location', cityText),
+            if (bloodGroup.isNotEmpty)
+              _profileDetailRow('Blood Group', bloodGroup),
+            if (link.isAccepted && link.wardRelationshipLabel != null)
+              _profileDetailRow('Saved As', link.guardianViewLabel),
+          ],
+        ),
+        actions: [
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.pakistanGreen,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _profileDetailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 92,
+            child: Text(
+              label,
+              style: AppTheme.captionStyle.copyWith(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: AppTheme.bodyStyle.copyWith(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openAcceptWithLabelFlow(
+    GuardianLinkItem req,
+    bool isUrdu,
+    GuardianController notifier,
+  ) async {
+    final chosenLabel = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppTheme.surfaceColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.cornerRadiusLg),
+        ),
+      ),
+      builder: (_) => _WardLabelSheet(
+        link: req,
+        title: 'Accept & Save Member As',
+        confirmLabel: 'Confirm & Accept',
+        initialLabel: req.wardRelationshipLabel,
+      ),
+    );
+    if (chosenLabel == null || !mounted) return;
+    await _runWithFeedbackDialog(
+      loadingMessage: 'Accepting request...',
+      action: () => notifier.respondToRequest(
+        linkId: req.id,
+        action: 'accept',
+        wardRelationshipLabel: chosenLabel,
+      ),
+      successTitle: 'Request Accepted',
+      successMessage: 'Request accepted!',
+      errorTitle: 'Accept Failed',
+    );
+  }
+
+  Future<void> _openEditWardLabelFlow(
+    GuardianLinkItem ward,
+    bool isUrdu,
+  ) async {
+    final chosenLabel = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppTheme.surfaceColor,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(AppTheme.cornerRadiusLg),
+        ),
+      ),
+      builder: (_) => _WardLabelSheet(
+        link: ward,
+        title: 'Save Member As',
+        confirmLabel: 'Save Label',
+        initialLabel: ward.wardRelationshipLabel,
+      ),
+    );
+    if (chosenLabel == null || !mounted) return;
+    final notifier = ref.read(guardianControllerProvider.notifier);
+    await _runWithFeedbackDialog(
+      loadingMessage: 'Updating member label...',
+      action: () => notifier.updateWardRelationshipLabel(
+        linkId: ward.id,
+        wardRelationshipLabel: chosenLabel,
+      ),
+      successTitle: 'Label Saved',
+      successMessage: 'Saved as $chosenLabel.',
+      errorTitle: 'Update Failed',
+    );
   }
 
   Future<void> _showAddGuardianBottomSheet(bool isUrdu) async {
@@ -1307,15 +1691,34 @@ class _AddEmergencyContactSheetState
       _isSaving = true;
       _inlineError = null;
     });
-    final ok = await widget.notifier.addEmergencyContact(
-      name: name,
-      phoneNumber: phone,
-      relationship: relation,
-    );
+    final rootNav = Navigator.of(context, rootNavigator: true);
+    unawaited(showActionLoadingDialog(context, 'Saving emergency contact...'));
+    bool ok = false;
+    try {
+      ok = await widget.notifier.addEmergencyContact(
+        name: name,
+        phoneNumber: phone,
+        relationship: relation,
+      );
+    } finally {
+      if (rootNav.mounted && rootNav.canPop()) {
+        rootNav.pop();
+      }
+    }
     if (!mounted) return;
     if (ok) {
       setState(() => _isSaving = false);
       Navigator.of(context).pop();
+      if (rootNav.mounted) {
+        unawaited(
+          showActionResultDialog(
+            rootNav.context,
+            success: true,
+            title: 'Contact Saved',
+            message: 'Emergency contact saved!',
+          ),
+        );
+      }
     } else {
       final err = ref.read(guardianControllerProvider).error;
       setState(() {
@@ -1428,19 +1831,34 @@ class _AddGuardianSheetState extends ConsumerState<_AddGuardianSheet> {
   bool _isPrimary = false;
   late final TextEditingController _queryController;
   late final TextEditingController _relationshipController;
+  late final FocusNode _queryFocusNode;
 
   @override
   void initState() {
     super.initState();
     _queryController = TextEditingController();
     _relationshipController = TextEditingController();
+    _queryFocusNode = FocusNode();
   }
 
   @override
   void dispose() {
     _queryController.dispose();
     _relationshipController.dispose();
+    _queryFocusNode.dispose();
     super.dispose();
+  }
+
+  TextInputType _keyboardTypeForQuery() {
+    switch (_queryType) {
+      case 'phone':
+        return TextInputType.phone;
+      case 'cnic':
+        return TextInputType.number;
+      case 'account_number':
+      default:
+        return TextInputType.text;
+    }
   }
 
   String _hintForType() {
@@ -1457,6 +1875,13 @@ class _AddGuardianSheetState extends ConsumerState<_AddGuardianSheet> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(appShellIndexProvider, (prev, next) {
+      if (next == 2 && prev != 2 && mounted) {
+        unawaited(
+          ref.read(guardianControllerProvider.notifier).loadOverview(silent: true),
+        );
+      }
+    });
     final guardianState = ref.watch(guardianControllerProvider);
     final notifier = ref.read(guardianControllerProvider.notifier);
     final preview = guardianState.lookupPreview;
@@ -1499,17 +1924,27 @@ class _AddGuardianSheetState extends ConsumerState<_AddGuardianSheet> {
                       label: Text(AppStrings.get(widget.isUrdu, entry.value)),
                       selected: _queryType == entry.key,
                       onSelected: (_) {
+                        if (_queryType == entry.key) return;
+                        _queryFocusNode.unfocus();
                         setState(() => _queryType = entry.key);
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) {
+                            _queryFocusNode.requestFocus();
+                          }
+                        });
                       },
                     ),
                 ],
               ),
               const SizedBox(height: 12),
               TextField(
+                key: ValueKey<String>('guardian_lookup_$_queryType'),
                 controller: _queryController,
-                keyboardType: _queryType == 'phone' || _queryType == 'cnic'
-                    ? TextInputType.phone
-                    : TextInputType.text,
+                focusNode: _queryFocusNode,
+                keyboardType: _keyboardTypeForQuery(),
+                textCapitalization: _queryType == 'account_number'
+                    ? TextCapitalization.characters
+                    : TextCapitalization.none,
                 decoration: InputDecoration(
                   hintText: _hintForType(),
                   border: const OutlineInputBorder(),
@@ -1661,14 +2096,52 @@ class _AddGuardianSheetState extends ConsumerState<_AddGuardianSheet> {
                           : () async {
                               final rel = _relationshipController.text.trim();
                               if (rel.isEmpty) return;
-                              final sent = await notifier.sendGuardianRequest(
-                                targetUserId: preview.targetUserId,
-                                relationship: rel,
-                                isPrimary: _isPrimary,
+                              final rootNav = Navigator.of(
+                                this.context,
+                                rootNavigator: true,
                               );
+                              unawaited(
+                                showActionLoadingDialog(
+                                  this.context,
+                                  'Sending request...',
+                                ),
+                              );
+                              bool sent = false;
+                              try {
+                                sent = await notifier.sendGuardianRequest(
+                                  targetUserId: preview.targetUserId,
+                                  relationship: rel,
+                                  isPrimary: _isPrimary,
+                                );
+                              } finally {
+                                if (rootNav.mounted && rootNav.canPop()) {
+                                  rootNav.pop();
+                                }
+                              }
                               if (!mounted) return;
                               if (sent) {
                                 Navigator.of(this.context).pop();
+                                if (rootNav.mounted) {
+                                  unawaited(
+                                    showActionResultDialog(
+                                      rootNav.context,
+                                      success: true,
+                                      title: 'Request Sent',
+                                      message:
+                                          'Guardian request sent successfully!',
+                                    ),
+                                  );
+                                }
+                              } else {
+                                final err =
+                                    ref.read(guardianControllerProvider).error;
+                                await showActionResultDialog(
+                                  this.context,
+                                  success: false,
+                                  title: 'Request Failed',
+                                  message: err ??
+                                      'Unable to send guardian request.',
+                                );
                               }
                             },
                       child:
@@ -1678,6 +2151,195 @@ class _AddGuardianSheetState extends ConsumerState<_AddGuardianSheet> {
                 ],
               ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _WardLabelSheet extends StatefulWidget {
+  final GuardianLinkItem link;
+  final String title;
+  final String confirmLabel;
+  final String? initialLabel;
+
+  const _WardLabelSheet({
+    required this.link,
+    required this.title,
+    required this.confirmLabel,
+    this.initialLabel,
+  });
+
+  @override
+  State<_WardLabelSheet> createState() => _WardLabelSheetState();
+}
+
+class _WardLabelSheetState extends State<_WardLabelSheet> {
+  static const List<String> _presets = <String>[
+    'Son',
+    'Daughter',
+    'Brother',
+    'Sister',
+    'Spouse',
+    'Parent',
+    'Friend',
+    'Other',
+  ];
+
+  late String _selectedPreset;
+  late final TextEditingController _customController;
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialLabel?.trim() ?? '';
+    if (initial.isNotEmpty && _presets.contains(initial) && initial != 'Other') {
+      _selectedPreset = initial;
+      _customController = TextEditingController();
+    } else if (initial.isNotEmpty) {
+      _selectedPreset = 'Other';
+      _customController = TextEditingController(text: initial);
+    } else {
+      _selectedPreset = 'Son';
+      _customController = TextEditingController();
+    }
+  }
+
+  @override
+  void dispose() {
+    _customController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.link.counterpartProfile;
+    final displayName = (p?.fullName?.trim().isNotEmpty == true)
+        ? p!.fullName!.trim()
+        : widget.link.counterpartName;
+    final accountId = (p?.rahbarAccountNumber.trim().isNotEmpty == true)
+        ? p!.rahbarAccountNumber.trim()
+        : widget.link.counterpartAccountNumber;
+    final phone = (p?.phoneNumber?.trim().isNotEmpty == true)
+        ? p!.phoneNumber!.trim()
+        : widget.link.maskedPhone;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        AppTheme.spacingLarge,
+        AppTheme.spacingLarge,
+        AppTheme.spacingLarge,
+        AppTheme.spacingLarge + bottomInset,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(widget.title, style: AppTheme.titleStyle),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppTheme.lightGreenSurface,
+                borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+                border: Border.all(
+                  color: AppTheme.pakistanGreen.withValues(alpha: 0.25),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    displayName,
+                    style: AppTheme.bodyStyle.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '$accountId • $phone',
+                    style: AppTheme.captionStyle.copyWith(fontSize: 12),
+                  ),
+                  if (p?.city?.trim().isNotEmpty == true ||
+                      p?.bloodGroup?.trim().isNotEmpty == true) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      <String>[
+                        if (p?.city?.trim().isNotEmpty == true) p!.city!.trim(),
+                        if (p?.bloodGroup?.trim().isNotEmpty == true)
+                          'Blood: ${p!.bloodGroup!.trim()}',
+                      ].join(' • '),
+                      style: AppTheme.captionStyle.copyWith(fontSize: 11.5),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'Save as',
+              style: AppTheme.captionStyle.copyWith(
+                fontWeight: FontWeight.w700,
+                color: AppTheme.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                for (final preset in _presets)
+                  ChoiceChip(
+                    label: Text(preset),
+                    selected: _selectedPreset == preset,
+                    onSelected: (_) =>
+                        setState(() => _selectedPreset = preset),
+                  ),
+              ],
+            ),
+            if (_selectedPreset == 'Other') ...[
+              const SizedBox(height: 12),
+              TextField(
+                controller: _customController,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(
+                  labelText: 'Custom relationship label',
+                  hintText: 'e.g., Nephew, Aunt, Colleague',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.pakistanGreen,
+                      foregroundColor: Colors.white,
+                    ),
+                    onPressed: () {
+                      final label = _selectedPreset == 'Other'
+                          ? _customController.text.trim()
+                          : _selectedPreset;
+                      if (label.isEmpty) return;
+                      Navigator.of(context).pop(label);
+                    },
+                    child: Text(widget.confirmLabel),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
       ),

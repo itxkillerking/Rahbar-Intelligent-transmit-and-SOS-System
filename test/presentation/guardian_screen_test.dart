@@ -130,6 +130,7 @@ class _WidgetFakeGuardianRepository implements GuardianRepository {
   Future<GuardianLinkItem> respondToRequest({
     required String linkId,
     required String action,
+    String? wardRelationshipLabel,
   }) async {
     lastRespondLinkId = linkId;
     lastRespondAction = action;
@@ -144,6 +145,8 @@ class _WidgetFakeGuardianRepository implements GuardianRepository {
       counterpartAccountNumber: req.counterpartAccountNumber,
       maskedPhone: req.maskedPhone,
       relationship: req.relationship,
+      wardRelationshipLabel: wardRelationshipLabel ?? req.wardRelationshipLabel,
+      counterpartProfile: req.counterpartProfile,
       status: GuardianLinkStatus.accepted,
       isPrimary: req.isPrimary,
       createdAt: req.createdAt,
@@ -151,6 +154,33 @@ class _WidgetFakeGuardianRepository implements GuardianRepository {
     );
     watchedWards.add(accepted);
     return accepted;
+  }
+
+  @override
+  Future<GuardianLinkItem> updateWardRelationshipLabel({
+    required String linkId,
+    required String wardRelationshipLabel,
+  }) async {
+    final idx = watchedWards.indexWhere((w) => w.id == linkId);
+    final w = watchedWards[idx];
+    final updated = GuardianLinkItem(
+      id: w.id,
+      requesterUserId: w.requesterUserId,
+      guardianUserId: w.guardianUserId,
+      counterpartUserId: w.counterpartUserId,
+      counterpartName: w.counterpartName,
+      counterpartAccountNumber: w.counterpartAccountNumber,
+      maskedPhone: w.maskedPhone,
+      relationship: w.relationship,
+      wardRelationshipLabel: wardRelationshipLabel,
+      counterpartProfile: w.counterpartProfile,
+      status: w.status,
+      isPrimary: w.isPrimary,
+      createdAt: w.createdAt,
+      respondedAt: w.respondedAt,
+    );
+    watchedWards[idx] = updated;
+    return updated;
   }
 
   @override
@@ -225,12 +255,17 @@ void main() {
       expect(find.text('Hira Ali'), findsOneWidget);
       expect(find.text('Uncle Kamran'), findsOneWidget);
 
-      // 2. Accept incoming request calls respondToRequest(..., action: 'accept')
+      // 2. Accept incoming request opens "Save as" sheet -> confirm & dismiss OK dialog
       await tester.ensureVisible(find.text('Accept'));
       await tester.tap(find.text('Accept'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Confirm & Accept'));
+      await tester.pumpAndSettle();
       expect(fakeRepo.lastRespondLinkId, 'req-1');
       expect(fakeRepo.lastRespondAction, 'accept');
+      expect(find.text('Request accepted!'), findsOneWidget);
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
 
       // 3. 2-step Add RAHBAR Guardian lookup preview precedes Send Request
       await tester.ensureVisible(find.text('Add Guardian'));

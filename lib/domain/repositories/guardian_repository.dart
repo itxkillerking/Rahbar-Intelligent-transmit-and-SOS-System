@@ -17,6 +17,12 @@ abstract class GuardianRepository {
   Future<GuardianLinkItem> respondToRequest({
     required String linkId,
     required String action,
+    String? wardRelationshipLabel,
+  });
+
+  Future<GuardianLinkItem> updateWardRelationshipLabel({
+    required String linkId,
+    required String wardRelationshipLabel,
   });
 
   Future<void> revokeLink(String linkId);

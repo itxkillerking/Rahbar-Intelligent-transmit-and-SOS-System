@@ -87,6 +87,40 @@ class GuardianRespondRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: GuardianRespondAction
+    ward_relationship_label: Optional[str] = Field(default=None, max_length=64)
+
+    @field_validator("ward_relationship_label")
+    @classmethod
+    def clean_ward_label(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        return cleaned or None
+
+
+class GuardianLinkLabelUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ward_relationship_label: str = Field(min_length=1, max_length=64)
+
+    @field_validator("ward_relationship_label")
+    @classmethod
+    def clean_required_label(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("ward_relationship_label must not be empty")
+        return cleaned
+
+
+class CounterpartProfileSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    full_name: Optional[str] = None
+    rahbar_account_number: str = ""
+    phone_number: Optional[str] = None
+    city: Optional[str] = None
+    province: Optional[str] = None
+    blood_group: Optional[str] = None
 
 
 class GuardianLinkResponse(BaseModel):
@@ -101,6 +135,8 @@ class GuardianLinkResponse(BaseModel):
     counterpart_masked_phone: str
     sms_phone_number: Optional[str] = None
     relationship: str
+    ward_relationship_label: Optional[str] = None
+    counterpart_profile: Optional[CounterpartProfileSummary] = None
     status: GuardianLinkStatusLiteral
     is_primary: bool
     created_at: datetime
@@ -200,6 +236,7 @@ class LiveLocationSummaryResponse(BaseModel):
     target_user_id: UUID
     target_display_name: str
     rahbar_account_number: str
+    ward_relationship_label: Optional[str] = None
     sharing_status: SharingStatusLiteral
     is_sos_active: bool
     live_share_enabled: bool

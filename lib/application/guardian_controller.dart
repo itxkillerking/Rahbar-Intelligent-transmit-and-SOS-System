@@ -369,7 +369,7 @@ class GuardianController extends StateNotifier<GuardianState> {
     return flushed;
   }
 
-  Future<void> loadOverview() async {
+  Future<void> loadOverview({bool silent = false}) async {
     _triggerProfileLoadIfMissing();
     final scope = await _localCache.resolveScope();
     final scopeChanged = _activeScope != null && _activeScope != scope;
@@ -382,15 +382,15 @@ class GuardianController extends StateNotifier<GuardianState> {
         overview: cached?.overview != null
             ? _applyAccountFallback(cached!.overview!)
             : null,
-        isLoading: true,
+        isLoading: !silent,
       );
     } else if (state.overview == null && cached?.overview != null) {
       state = state.copyWith(
         overview: _applyAccountFallback(cached!.overview!),
-        isLoading: true,
-        clearError: true,
+        isLoading: !silent,
+        clearError: !silent,
       );
-    } else {
+    } else if (!silent) {
       state = state.copyWith(isLoading: true, clearError: true);
     }
 
@@ -498,13 +498,74 @@ class GuardianController extends StateNotifier<GuardianState> {
   Future<bool> respondToRequest({
     required String linkId,
     required String action,
+    String? wardRelationshipLabel,
   }) async {
     state = state.copyWith(isSubmitting: true, clearError: true);
     try {
-      await _repo.respondToRequest(linkId: linkId, action: action);
-      final overview = await _repo.fetchOverview();
+      final updatedLink = await _repo.respondToRequest(
+        linkId: linkId,
+        action: action,
+        wardRelationshipLabel: wardRelationshipLabel,
+      );
       if (!mounted) return true;
-      await _syncOverviewAndCache(overview);
+
+      final current = state.overview;
+      if (current != null) {
+        final nextIncoming = current.incomingRequests
+            .where((r) => r.id != linkId)
+            .toList(growable: false);
+        final nextWards = action == 'accept'
+            ? <GuardianLinkItem>[
+                ...current.watchedWards.where((w) => w.id != linkId),
+                updatedLink,
+              ]
+            : current.watchedWards;
+        final immediateOverview = current.copyWith(
+          incomingRequests: nextIncoming,
+          watchedWards: nextWards,
+        );
+        await _syncOverviewAndCache(immediateOverview);
+      }
+
+      try {
+        final overview = await _repo.fetchOverview();
+        if (!mounted) return true;
+        await _syncOverviewAndCache(overview);
+      } catch (refreshErr) {
+        if (!_isNetworkError(refreshErr)) rethrow;
+      }
+      return true;
+    } catch (e) {
+      if (!mounted) return false;
+      state = state.copyWith(
+        isSubmitting: false,
+        isOfflineNotice: _isNetworkError(e),
+        error: _formatError(e),
+      );
+      return false;
+    }
+  }
+
+  Future<bool> updateWardRelationshipLabel({
+    required String linkId,
+    required String wardRelationshipLabel,
+  }) async {
+    state = state.copyWith(isSubmitting: true, clearError: true);
+    try {
+      final updatedLink = await _repo.updateWardRelationshipLabel(
+        linkId: linkId,
+        wardRelationshipLabel: wardRelationshipLabel,
+      );
+      if (!mounted) return true;
+      final current = state.overview;
+      if (current != null) {
+        final nextWards = current.watchedWards
+            .map((w) => w.id == linkId ? updatedLink : w)
+            .toList(growable: false);
+        await _syncOverviewAndCache(current.copyWith(watchedWards: nextWards));
+      } else {
+        state = state.copyWith(isSubmitting: false, clearError: true);
+      }
       return true;
     } catch (e) {
       if (!mounted) return false;

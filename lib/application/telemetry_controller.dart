@@ -288,6 +288,7 @@ class TelemetryController extends StateNotifier<TelemetryState> {
   bool _gpsOutageRecorded = false;
   bool _isHandlingReroute = false;
   String? _lastRecordedSosEmergencyId;
+  DateTime? _lastLiveSyncAtUtc;
 
   late final TrackingPersistenceRepository _persistence;
   late final ReverseGeocodingService _reverseGeocoding;
@@ -957,6 +958,10 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     _gpsOutageRecorded = false;
     _startOrResetGpsWatchdog(createdTrip.tripId);
     _scheduleLatestEventGeocode(createdTrip.tripId, TripEventType.tripStarted);
+    if (mounted && state.networkStatus == NetworkStatus.online) {
+      _lastLiveSyncAtUtc = DateTime.now().toUtc();
+      unawaited(syncPendingRecords());
+    }
     AppLogger.info(
       isAutoTrip
           ? 'Silent auto-trip tracking started.'
@@ -998,6 +1003,10 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       });
       await refreshPersistenceSummary();
       _scheduleLatestEventGeocode(tripId, TripEventType.tripPaused);
+      if (mounted && state.networkStatus == NetworkStatus.online) {
+        _lastLiveSyncAtUtc = DateTime.now().toUtc();
+        unawaited(syncPendingRecords());
+      }
     }
 
     AppLogger.info('Live GPS tracking paused.');
@@ -1062,6 +1071,10 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       state = state.copyWith(isGpsSignalLost: false);
       _startOrResetGpsWatchdog(tripId);
       _scheduleLatestEventGeocode(tripId, TripEventType.tripResumed);
+      if (mounted && state.networkStatus == NetworkStatus.online) {
+        _lastLiveSyncAtUtc = DateTime.now().toUtc();
+        unawaited(syncPendingRecords());
+      }
     }
 
     AppLogger.info('Live GPS tracking resumed.');
@@ -1562,11 +1575,28 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       if (movementEvent != null) {
         unawaited(_resolveAndApplyEventLabel(movementEvent));
       }
+      _maybeSyncLiveTripUpdate();
     }).catchError((Object e) {
       if (mounted) {
         AppLogger.error('Failed persisting track point to SQLite', e);
       }
     });
+  }
+
+  void _maybeSyncLiveTripUpdate() {
+    if (!mounted || _disposed) return;
+    if (state.activeTripId == null ||
+        state.networkStatus != NetworkStatus.online ||
+        state.isSyncing) {
+      return;
+    }
+    final nowUtc = DateTime.now().toUtc();
+    if (_lastLiveSyncAtUtc != null &&
+        nowUtc.difference(_lastLiveSyncAtUtc!) < const Duration(seconds: 8)) {
+      return;
+    }
+    _lastLiveSyncAtUtc = nowUtc;
+    unawaited(syncPendingRecords());
   }
 
   void _handleStreamReadiness(LocationReadinessStatus eventReadiness) {

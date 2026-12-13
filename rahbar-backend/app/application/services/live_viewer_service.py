@@ -95,6 +95,9 @@ class LiveViewerService:
             viewer=viewer,
             viewer_role="guardian",
             target_user_id=ward_id,
+            ward_relationship_label=getattr(
+                accepted_link, "ward_relationship_label", None
+            ),
         )
 
     async def get_command_center_live_summary(
@@ -182,6 +185,7 @@ class LiveViewerService:
         viewer: User,
         viewer_role: str,
         target_user_id: UUID,
+        ward_relationship_label: str | None = None,
     ) -> LiveLocationSummaryResponse:
         target_res = await self.db.execute(
             select(User).where(User.id == target_user_id)
@@ -253,6 +257,7 @@ class LiveViewerService:
                 target_user_id=target_user.id,
                 target_display_name=display_name,
                 rahbar_account_number=account_num,
+                ward_relationship_label=ward_relationship_label,
                 sharing_status="paused_by_user",
                 is_sos_active=False,
                 live_share_enabled=False,
@@ -424,6 +429,7 @@ class LiveViewerService:
             target_user_id=target_user.id,
             target_display_name=display_name,
             rahbar_account_number=account_num,
+            ward_relationship_label=ward_relationship_label,
             sharing_status=sharing_status,  # type: ignore[arg-type]
             is_sos_active=is_sos_active,
             live_share_enabled=live_share_enabled,

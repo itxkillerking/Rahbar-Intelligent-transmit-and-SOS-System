@@ -116,6 +116,15 @@ class _HomeFakeGuardianRepo implements GuardianRepository {
   Future<GuardianLinkItem> respondToRequest({
     required String linkId,
     required String action,
+    String? wardRelationshipLabel,
+  }) {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<GuardianLinkItem> updateWardRelationshipLabel({
+    required String linkId,
+    required String wardRelationshipLabel,
   }) {
     throw UnimplementedError();
   }

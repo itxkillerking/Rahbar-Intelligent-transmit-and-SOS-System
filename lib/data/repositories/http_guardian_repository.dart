@@ -70,10 +70,31 @@ class HttpGuardianRepository implements GuardianRepository {
   Future<GuardianLinkItem> respondToRequest({
     required String linkId,
     required String action,
+    String? wardRelationshipLabel,
   }) async {
+    final trimmedLabel = wardRelationshipLabel?.trim();
     final response = await _apiClient.post(
       '/guardians/requests/$linkId/respond',
-      body: <String, dynamic>{'action': action},
+      body: <String, dynamic>{
+        'action': action,
+        if (trimmedLabel != null && trimmedLabel.isNotEmpty)
+          'ward_relationship_label': trimmedLabel,
+      },
+    );
+    final map = _decodeJsonMap(response, expectedCodes: const {200});
+    return GuardianLinkItem.fromJson(map);
+  }
+
+  @override
+  Future<GuardianLinkItem> updateWardRelationshipLabel({
+    required String linkId,
+    required String wardRelationshipLabel,
+  }) async {
+    final response = await _apiClient.patch(
+      '/guardians/links/$linkId',
+      body: <String, dynamic>{
+        'ward_relationship_label': wardRelationshipLabel.trim(),
+      },
     );
     final map = _decodeJsonMap(response, expectedCodes: const {200});
     return GuardianLinkItem.fromJson(map);

@@ -69,7 +69,7 @@ class _GuardianLiveViewerScreenState
       );
       _refreshSummary(silent: false);
     });
-    _pollTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+    _pollTimer = Timer.periodic(const Duration(seconds: 6), (_) {
       if (mounted) {
         _refreshSummary(silent: true);
       }
@@ -446,12 +446,16 @@ class _GuardianLiveViewerScreenState
           ? _buildOfflineMapSummary(nextOnline, currentOffline)
           : nextOnline;
       if (targetSummary != null) {
-        final hadLocation = prev?.selectedWardSummary?.currentLocation != null;
+        final prevRaw = prev?.selectedWardSummary;
+        final hadLocation = prevRaw?.currentLocation != null;
         final hasLocation = targetSummary.currentLocation != null;
+        final becameActive =
+            prevRaw?.sharingStatus != WardSharingStatus.active &&
+            targetSummary.sharingStatus == WardSharingStatus.active;
         unawaited(
           _syncMapToSummary(
             targetSummary,
-            recenterCamera: !hadLocation && hasLocation,
+            recenterCamera: (!hadLocation && hasLocation) || becameActive,
           ),
         );
       }
@@ -503,7 +507,10 @@ class _GuardianLiveViewerScreenState
               ),
             ),
             Text(
-              widget.relationship,
+              (effectiveSummary?.wardRelationshipLabel?.trim().isNotEmpty ==
+                      true)
+                  ? effectiveSummary!.wardRelationshipLabel!.trim()
+                  : widget.relationship,
               style: TextStyle(
                 fontSize: 11.5,
                 color: Colors.white.withValues(alpha: 0.85),
