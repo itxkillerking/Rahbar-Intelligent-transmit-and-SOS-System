@@ -1,3 +1,4 @@
+from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.application.services.otp_service import OTPService
@@ -35,9 +36,20 @@ class AuthService:
 
         # 2. Database Transaction
         try:
-            # Look up user
+            # Look up user (retry once on a fresh pooled connection if idle DB disconnected)
             stmt = select(User).where(User.phone_number == phone_number)
-            result = await self.db.execute(stmt)
+            try:
+                result = await self.db.execute(stmt)
+            except (InterfaceError, OperationalError):
+                try:
+                    await self.db.rollback()
+                except Exception:
+                    pass
+                try:
+                    await self.db.close()
+                except Exception:
+                    pass
+                result = await self.db.execute(stmt)
             user = result.scalar_one_or_none()
 
             is_new_user = False

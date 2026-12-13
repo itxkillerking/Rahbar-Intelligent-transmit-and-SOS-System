@@ -215,7 +215,17 @@ async def test_dev_otp_route_in_dev_mode():
         from unittest.mock import AsyncMock
         import app.core.redis as redis_module
         redis_mock = AsyncMock()
-        redis_mock.get.return_value = "123456"
+        import hashlib, hmac
+        expected_hash = hmac.new(settings.OTP_HMAC_SECRET.encode(), b"123456", hashlib.sha256).hexdigest()
+        async def _mock_get(key):
+            if ":dev:otp:" in key:
+                return "123456"
+            if key.endswith(":hash"):
+                return expected_hash
+            if key.endswith(":attempts"):
+                return "0"
+            return None
+        redis_mock.get.side_effect = _mock_get
         redis_mock.ttl.return_value = 200
         m.setattr(redis_module, "redis_client", redis_mock)
         
@@ -382,7 +392,7 @@ class _FakeAuthAsyncSession:
         params = list(compiled.params.values())
         target = params[0] if params else None
 
-        if "rahbar_account_number" in sql_text:
+        if "rahbar_account_number =" in sql_text:
             for user in self.users_by_phone.values():
                 if user.rahbar_account_number == target:
                     return _ScalarResult(user.id)
