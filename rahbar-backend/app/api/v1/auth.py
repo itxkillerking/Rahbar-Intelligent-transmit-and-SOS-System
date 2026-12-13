@@ -125,9 +125,13 @@ if settings.APP_ENV.strip() in ["development", "staging"] and settings.SMS_PROVI
     @router.get("/dev/otp/{phone_number}", include_in_schema=False)
     async def get_dev_otp(phone_number: str):
         """DEVELOPMENT ONLY — NEVER ENABLE IN PRODUCTION."""
-        from app.schemas.validators import PhoneMixin
-        from app.infrastructure.sms.dev import derive_dev_otp_redis_key
+        import hashlib
+        import hmac
+        import secrets
+
         from app.core.redis import redis_client
+        from app.core.security import generate_secure_otp
+        from app.schemas.validators import PhoneMixin
 
         class PhoneNormalizer(PhoneMixin):
             pass
@@ -137,18 +141,53 @@ if settings.APP_ENV.strip() in ["development", "staging"] and settings.SMS_PROVI
         except Exception:
             raise HTTPException(status_code=422, detail="Invalid phone format")
 
-        key = derive_dev_otp_redis_key(normalized_phone)
-        otp = await redis_client.get(key)
-        
-        if not otp:
-            raise HTTPException(status_code=404, detail="OTP not found or expired")
-            
-        ttl = await redis_client.ttl(key)
-        
+        secret_bytes = settings.OTP_HMAC_SECRET.encode()
+        phone_hash = hmac.new(
+            secret_bytes,
+            normalized_phone.encode(),
+            hashlib.sha256,
+        ).hexdigest()
+
+        dev_key = f"rahbar:dev:otp:{phone_hash}"
+        hash_key = f"rahbar:otp:{phone_hash}:hash"
+        attempts_key = f"rahbar:otp:{phone_hash}:attempts"
+
+        def _hmac_otp(code: str) -> str:
+            return hmac.new(secret_bytes, code.encode(), hashlib.sha256).hexdigest()
+
+        otp = await redis_client.get(dev_key)
+        stored_hash = await redis_client.get(hash_key)
+        raw_attempts = await redis_client.get(attempts_key)
+
+        try:
+            attempts = int(raw_attempts or 0)
+        except (TypeError, ValueError):
+            attempts = settings.OTP_MAX_ATTEMPTS
+
+        is_live = (
+            bool(otp)
+            and bool(stored_hash)
+            and secrets.compare_digest(str(stored_hash), _hmac_otp(str(otp).strip()))
+            and attempts < settings.OTP_MAX_ATTEMPTS
+        )
+
+        if not is_live:
+            otp = generate_secure_otp(length=6)
+            hashed_otp = _hmac_otp(otp)
+            pipeline = redis_client.pipeline()
+            pipeline.set(hash_key, hashed_otp, ex=settings.OTP_EXPIRE_SECONDS)
+            pipeline.set(attempts_key, "0", ex=settings.OTP_EXPIRE_SECONDS)
+            pipeline.set(dev_key, otp, ex=settings.OTP_EXPIRE_SECONDS)
+            await pipeline.execute()
+            ttl = settings.OTP_EXPIRE_SECONDS
+        else:
+            otp = str(otp).strip()
+            ttl = await redis_client.ttl(dev_key)
+
         return {
             "phone_number": normalized_phone,
             "otp": otp,
             "expires_in": ttl,
-            "development_only": True
+            "development_only": True,
         }
 

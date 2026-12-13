@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -212,11 +213,7 @@ class AuthController extends StateNotifier<AuthStateData> {
         return;
       }
 
-      final msg = _extractErrorMessage(
-        e,
-        defaultNetworkMessage:
-            'Unable to verify OTP right now. Check your connection and try again.',
-      );
+      final msg = _extractVerifyOtpErrorMessage(e);
 
       state = state.copyWith(
         status: AuthState.otpRequested,
@@ -225,6 +222,47 @@ class AuthController extends StateNotifier<AuthStateData> {
     } finally {
       _isVerifyingOtp = false;
     }
+  }
+
+  String _extractVerifyOtpErrorMessage(Object error) {
+    if (error is ApiException) {
+      if (error.statusCode == 400) {
+        final detail = _tryParseApiDetail(error.message);
+        if (detail != null &&
+            detail.isNotEmpty &&
+            !detail.toLowerCase().contains('invalid or expired')) {
+          return detail;
+        }
+        return 'Invalid or expired OTP.';
+      }
+      if (error.statusCode == 403) {
+        return 'Account is currently unavailable.';
+      }
+      if (error.statusCode == 422) {
+        final detail = _tryParseApiDetail(error.message);
+        return (detail != null && detail.isNotEmpty)
+            ? detail
+            : 'Invalid phone or OTP format.';
+      }
+      if (error.statusCode == 429) {
+        return 'Too many attempts. Please wait and try again.';
+      }
+      if (error.statusCode >= 500) {
+        return 'Network or server error while verifying OTP. Please try again.';
+      }
+      final detail = _tryParseApiDetail(error.message);
+      if (detail != null && detail.isNotEmpty) {
+        return detail;
+      }
+      return 'Verification failed (HTTP ${error.statusCode}).';
+    }
+    if (error is SocketException ||
+        error is http.ClientException ||
+        error is HandshakeException ||
+        error is TimeoutException) {
+      return 'Network or server error while verifying OTP. Please try again.';
+    }
+    return 'Verification failed: $error';
   }
 
   String _extractErrorMessage(

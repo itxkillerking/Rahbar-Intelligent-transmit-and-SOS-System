@@ -101,6 +101,7 @@ class OTPService:
         phone_key = self._get_phone_key(phone_number)
         hash_key = f"rahbar:otp:{phone_key}:hash"
         attempts_key = f"rahbar:otp:{phone_key}:attempts"
+        dev_key = f"rahbar:dev:otp:{phone_key}"
 
         stored_hash = await redis_client.get(hash_key)
         if not stored_hash:
@@ -118,6 +119,7 @@ class OTPService:
                 pipeline = redis_client.pipeline()
                 pipeline.delete(hash_key)
                 pipeline.delete(attempts_key)
+                pipeline.delete(dev_key)
                 await pipeline.execute()
             
             return False
@@ -136,7 +138,7 @@ class OTPService:
         
         if deleted_count == 1:
             # Successfully consumed!
-            await redis_client.delete(attempts_key)
+            await redis_client.delete(attempts_key, dev_key)
             return True
             
         return False

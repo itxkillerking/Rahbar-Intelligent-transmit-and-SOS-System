@@ -99,10 +99,11 @@ class _OtpScreenState extends ConsumerState<OtpScreen>
   }
 
   Future<void> _devGetOtp() async {
-    if (_isFetchingDevOtp) return;
     final authState = ref.read(authControllerProvider);
+    final isVerifying = authState.status == AuthState.verifyingOtp;
+    if (_isFetchingDevOtp || isVerifying) return;
     final phone = authState.phoneNumber;
-    if (phone == null || authState.status == AuthState.verifyingOtp) return;
+    if (phone == null) return;
 
     setState(() {
       _isFetchingDevOtp = true;
@@ -114,7 +115,10 @@ class _OtpScreenState extends ConsumerState<OtpScreen>
       final otp = await ref.read(authRepositoryProvider).getDevOtp(phone);
       if (!mounted) return;
       if (otp == null || otp.trim().isEmpty) {
-        setState(() => _inlineError = 'Dev OTP expired or unavailable. Tap Resend OTP first.');
+        setState(
+          () => _inlineError =
+              'Could not fetch dev OTP. Check connection or tap Resend OTP.',
+        );
         return;
       }
 

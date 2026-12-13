@@ -72,7 +72,7 @@ class AuthRepository {
 
   Future<String?> getDevOtp(String phoneNumber) async {
     try {
-      final normalized = normalizePhone(phoneNumber);
+      final normalized = normalizePhone(phoneNumber.trim());
       final encodedPhone = Uri.encodeComponent(normalized);
       final response = await apiClient.get(
         '/auth/dev/otp/$encodedPhone',
@@ -81,7 +81,10 @@ class AuthRepository {
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body);
         if (decoded is Map<String, dynamic>) {
-          return decoded['otp']?.toString();
+          final rawOtp = decoded['otp']?.toString().trim();
+          if (rawOtp != null && rawOtp.isNotEmpty) {
+            return rawOtp;
+          }
         }
       }
     } catch (_) {}
