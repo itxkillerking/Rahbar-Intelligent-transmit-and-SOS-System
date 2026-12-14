@@ -287,8 +287,10 @@ class TelemetryController extends StateNotifier<TelemetryState> {
   Timer? _gpsWatchdogTimer;
   bool _gpsOutageRecorded = false;
   bool _isHandlingReroute = false;
-  String? _lastRecordedSosEmergencyId;
-  String? _lastResolvedSosEmergencyId;
+  final Completer<void> _persistenceReadyCompleter = Completer<void>();
+  Future<void> _sosTransitionQueue = Future<void>.value();
+  final Set<String> _recordedSosActivatedIds = <String>{};
+  final Set<String> _recordedSosResolvedIds = <String>{};
   String? _lastSosTripId;
   DateTime? _lastLiveSyncAtUtc;
 
@@ -374,15 +376,25 @@ class TelemetryController extends StateNotifier<TelemetryState> {
 
   void _initEmergencyHook() {
     try {
+      bool isSosActiveStatus(EmergencyStatus? status) =>
+          status == EmergencyStatus.emergencyActivated ||
+          status == EmergencyStatus.sending ||
+          status == EmergencyStatus.sent ||
+          status == EmergencyStatus.offlinePending;
+
+      final initialEmergency = _ref.read(emergencyControllerProvider).activeEmergency;
+      if (initialEmergency != null && isSosActiveStatus(initialEmergency.status)) {
+        unawaited(
+          recordSosActivationEvent(emergencyId: initialEmergency.emergencyId),
+        );
+      }
+
       _ref.listen<EmergencyState>(emergencyControllerProvider, (prev, next) {
         final active = next.activeEmergency;
         if (active == null) return;
         final status = active.status;
         final prevStatus = prev?.activeEmergency?.status;
-        final isActivatedNow = status == EmergencyStatus.emergencyActivated ||
-            status == EmergencyStatus.sending ||
-            status == EmergencyStatus.sent ||
-            status == EmergencyStatus.offlinePending;
+        final isActivatedNow = isSosActiveStatus(status);
         final wasInactive = prevStatus == null ||
             prevStatus == EmergencyStatus.idle ||
             prevStatus == EmergencyStatus.triggerDetected ||
@@ -555,6 +567,10 @@ class TelemetryController extends StateNotifier<TelemetryState> {
       }
     } catch (e) {
       AppLogger.error('SQLite startup reconciliation failed', e);
+    } finally {
+      if (!_persistenceReadyCompleter.isCompleted) {
+        _persistenceReadyCompleter.complete();
+      }
     }
   }
 
@@ -602,6 +618,9 @@ class TelemetryController extends StateNotifier<TelemetryState> {
   @override
   void dispose() {
     _disposed = true;
+    if (!_persistenceReadyCompleter.isCompleted) {
+      _persistenceReadyCompleter.complete();
+    }
     _searchDebounceTimer?.cancel();
     _gpsWatchdogTimer?.cancel();
     _connectivitySubscription?.cancel();
@@ -1404,92 +1423,217 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     }
   }
 
-  Future<void> recordSosActivationEvent({required String emergencyId}) async {
-    if (!mounted) return;
-    if (_lastRecordedSosEmergencyId == emergencyId) return;
-    final tripId = state.activeTripId;
-    if (tripId == null) return;
-    if (!state.isTrackingActive && !state.isTrackingPaused) return;
-
-    _lastRecordedSosEmergencyId = emergencyId;
-    _lastSosTripId = tripId;
-    final ownerId = _activeOwnerUserId ?? 'local_anonymous';
-    final fix = state.displayFix ?? await _locationService.getSingleFix();
-    if (!mounted || state.activeTripId != tripId) return;
-
-    final created = await _enqueueDbWrite(() async {
-      final evt = await _persistence.appendTripEvent(
-        tripId: tripId,
-        ownerUserId: ownerId,
-        eventType: TripEventType.sosActivated,
-        fix: fix,
-        extraPayload: <String, dynamic>{'emergency_id': emergencyId},
-      );
-      try {
-        await _persistence.markTripSosLocked(tripId);
-      } catch (_) {}
-      final pending = await _persistence.countPendingOutbox();
-      final history = await _persistence.loadTripHistory(limit: 25);
-      if (mounted) {
-        state = state.copyWith(
-          pendingOutboxCount: pending,
-          tripHistory: history,
-          isActiveTripSosLocked: true,
-        );
-      }
-      return evt;
+  Future<void> _enqueueSosTransition(Future<void> Function() action) {
+    final next = _sosTransitionQueue.catchError((_) {}).then((_) async {
+      if (_disposed || !mounted) return;
+      await action();
     });
+    _sosTransitionQueue = next;
+    return next;
+  }
 
-    if (created.latitude != null && created.longitude != null) {
-      await _resolveAndApplyEventLabel(created);
+  Future<String?> _ensureActiveTripForSos(LocationFix? initialFix) async {
+    if (!_persistenceReadyCompleter.isCompleted) {
+      try {
+        await _persistenceReadyCompleter.future.timeout(
+          const Duration(seconds: 3),
+        );
+      } catch (_) {}
     }
-    if (mounted && state.networkStatus != NetworkStatus.offline) {
-      unawaited(syncPendingRecords());
+    if (!mounted || _disposed) return null;
+
+    final existingTripId = state.activeTripId;
+    if (existingTripId != null &&
+        (state.isTrackingActive || state.isTrackingPaused)) {
+      return existingTripId;
     }
+
+    final started = await startTracking();
+    if (!mounted || _disposed) return null;
+    if (started && state.activeTripId != null) {
+      return state.activeTripId;
+    }
+
+    final ownerUserId = await _resolveOwnerUserId();
+    if (!mounted || _disposed) return null;
+
+    final effectiveFix = initialFix ?? state.displayFix;
+    final packageId =
+        _ref.read(activeOfflinePackageResolverProvider)(effectiveFix);
+
+    final createdTrip = await _enqueueDbWrite(() async {
+      final trip = await _persistence.createTripAndStartEvent(
+        ownerUserId: ownerUserId,
+        initialFix: effectiveFix,
+        offlinePackageId: packageId,
+        destinationLat: state.selectedDestination?.latitude,
+        destinationLng: state.selectedDestination?.longitude,
+        destinationLabel: state.selectedDestination?.displayLabel,
+        isAutoTrip: false,
+      );
+      await _persistence.markTripSosLocked(trip.tripId);
+      return trip;
+    });
+    if (!mounted || _disposed) return null;
+
+    _activeOwnerUserId = ownerUserId;
+    state = state.copyWith(
+      trackingStatus: TrackingSessionStatus.active,
+      activeTripId: createdTrip.tripId,
+      isActiveTripAuto: false,
+      isActiveTripSosLocked: true,
+    );
+    return createdTrip.tripId;
+  }
+
+  Future<void> _triggerUrgentSosSync() async {
+    if (!mounted || _disposed) return;
+    _lastLiveSyncAtUtc = DateTime.now().toUtc();
+
+    if (state.networkStatus == NetworkStatus.offline) {
+      try {
+        final results =
+            await _ref.read(connectivityServiceProvider).checkConnectivity();
+        final onlineNow = results.isNotEmpty &&
+            !results.contains(ConnectivityResult.none);
+        if (onlineNow && mounted) {
+          state = state.copyWith(networkStatus: NetworkStatus.online);
+        }
+      } catch (_) {}
+    }
+
+    if (!mounted || _disposed) return;
+    if (state.networkStatus == NetworkStatus.offline) {
+      return;
+    }
+
+    try {
+      if (_syncWorker.isRunning) {
+        await _syncWorker.runSync(forceRetry: true);
+      }
+      if (!mounted || _disposed) return;
+      await syncPendingRecords(forceRetry: true, skipDeferredGeocode: true);
+    } catch (e) {
+      AppLogger.error('Urgent SOS sync failed', e);
+    }
+  }
+
+  Future<void> recordSosActivationEvent({required String emergencyId}) {
+    return _enqueueSosTransition(() async {
+      if (!mounted || _disposed) return;
+      if (_recordedSosActivatedIds.contains(emergencyId)) return;
+
+      LocationFix? fix = state.displayFix;
+      if (fix == null) {
+        try {
+          fix = await _locationService.getSingleFix();
+        } catch (_) {}
+      }
+      if (!mounted || _disposed) return;
+
+      final tripId = await _ensureActiveTripForSos(fix);
+      if (tripId == null || !mounted || _disposed) return;
+
+      _recordedSosActivatedIds.add(emergencyId);
+      _lastSosTripId = tripId;
+      final ownerId = _activeOwnerUserId ?? await _resolveOwnerUserId();
+      if (!mounted || _disposed) return;
+
+      final created = await _enqueueDbWrite(() async {
+        final evt = await _persistence.appendTripEvent(
+          tripId: tripId,
+          ownerUserId: ownerId,
+          eventType: TripEventType.sosActivated,
+          fix: fix ?? state.displayFix,
+          extraPayload: <String, dynamic>{'emergency_id': emergencyId},
+        );
+        try {
+          await _persistence.markTripSosLocked(tripId);
+        } catch (_) {}
+        final pending = await _persistence.countPendingOutbox();
+        final history = await _persistence.loadTripHistory(limit: 25);
+        if (mounted) {
+          state = state.copyWith(
+            pendingOutboxCount: pending,
+            tripHistory: history,
+            isActiveTripSosLocked: true,
+          );
+        }
+        return evt;
+      });
+
+      unawaited(_triggerUrgentSosSync());
+      if (created.latitude != null && created.longitude != null) {
+        unawaited(_resolveAndApplyEventLabel(created));
+      }
+    });
   }
 
   Future<void> recordSosResolvedEvent({
     required String emergencyId,
     String resolutionNote = 'Resolved by user',
-  }) async {
-    if (!mounted) return;
-    if (_lastResolvedSosEmergencyId == emergencyId) return;
-    final tripId = state.activeTripId ?? _lastSosTripId;
-    if (tripId == null) return;
-
-    _lastResolvedSosEmergencyId = emergencyId;
-    final ownerId = _activeOwnerUserId ?? 'local_anonymous';
-    final fix = state.displayFix;
-
-    final created = await _enqueueDbWrite(() async {
-      final evt = await _persistence.appendTripEvent(
-        tripId: tripId,
-        ownerUserId: ownerId,
-        eventType: TripEventType.sosResolved,
-        fix: fix,
-        newValue: resolutionNote,
-        extraPayload: <String, dynamic>{
-          'emergency_id': emergencyId,
-          'resolution_note': resolutionNote,
-        },
-      );
-      final pending = await _persistence.countPendingOutbox();
-      final history = await _persistence.loadTripHistory(limit: 25);
-      if (mounted) {
-        state = state.copyWith(
-          pendingOutboxCount: pending,
-          tripHistory: history,
-        );
+  }) {
+    return _enqueueSosTransition(() async {
+      if (!mounted || _disposed) return;
+      if (!_persistenceReadyCompleter.isCompleted) {
+        try {
+          await _persistenceReadyCompleter.future.timeout(
+            const Duration(seconds: 3),
+          );
+        } catch (_) {}
       }
-      return evt;
-    });
+      if (!mounted || _disposed) return;
+      if (_recordedSosResolvedIds.contains(emergencyId)) return;
 
-    if (created.latitude != null && created.longitude != null) {
-      await _resolveAndApplyEventLabel(created);
-    }
-    if (mounted && state.networkStatus != NetworkStatus.offline) {
-      unawaited(syncPendingRecords());
-    }
+      String? candidateTripId = state.activeTripId ?? _lastSosTripId;
+      candidateTripId ??= await _enqueueDbWrite(() async {
+        final openTrip = await _persistence.getOpenTrip();
+        if (openTrip != null) return openTrip.tripId;
+        final history = await _persistence.loadTripHistory(limit: 10);
+        for (final item in history) {
+          if (item.trip.sosStatus == TripSosStatus.active ||
+              item.trip.isSosLocked) {
+            return item.trip.tripId;
+          }
+        }
+        return null;
+      });
+      if (candidateTripId == null || !mounted || _disposed) return;
+      final String resolvedTripId = candidateTripId;
+
+      _recordedSosResolvedIds.add(emergencyId);
+      final ownerId = _activeOwnerUserId ?? await _resolveOwnerUserId();
+      if (!mounted || _disposed) return;
+      final fix = state.displayFix;
+
+      final created = await _enqueueDbWrite(() async {
+        final evt = await _persistence.appendTripEvent(
+          tripId: resolvedTripId,
+          ownerUserId: ownerId,
+          eventType: TripEventType.sosResolved,
+          fix: fix,
+          newValue: resolutionNote,
+          extraPayload: <String, dynamic>{
+            'emergency_id': emergencyId,
+            'resolution_note': resolutionNote,
+          },
+        );
+        final pending = await _persistence.countPendingOutbox();
+        final history = await _persistence.loadTripHistory(limit: 25);
+        if (mounted) {
+          state = state.copyWith(
+            pendingOutboxCount: pending,
+            tripHistory: history,
+          );
+        }
+        return evt;
+      });
+
+      unawaited(_triggerUrgentSosSync());
+      if (created.latitude != null && created.longitude != null) {
+        unawaited(_resolveAndApplyEventLabel(created));
+      }
+    });
   }
 
   void pauseCameraAutoFollow() {
@@ -2186,7 +2330,10 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     return syncPendingRecords(forceRetry: true);
   }
 
-  Future<SyncRunSummary> syncPendingRecords({bool forceRetry = false}) async {
+  Future<SyncRunSummary> syncPendingRecords({
+    bool forceRetry = false,
+    bool skipDeferredGeocode = false,
+  }) async {
     if (state.networkStatus == NetworkStatus.offline) {
       final snapshot = await _enqueueDbWrite(() async {
         final pending = await _persistence.countPendingOutbox();
@@ -2217,7 +2364,9 @@ class TelemetryController extends StateNotifier<TelemetryState> {
     );
 
     // Upgrade offline/unresolved labels to exact OSM Nominatim street names before upload.
-    await _resolveDeferredKeyEventsSweep();
+    if (!skipDeferredGeocode) {
+      await _resolveDeferredKeyEventsSweep();
+    }
     if (!mounted) {
       return SyncRunSummary(
         status: SyncRunStatus.deferredOffline,
@@ -2293,7 +2442,8 @@ class TelemetryController extends StateNotifier<TelemetryState> {
   }
 }
 
-final telemetryControllerProvider =
+final StateNotifierProvider<TelemetryController, TelemetryState>
+    telemetryControllerProvider =
     StateNotifierProvider<TelemetryController, TelemetryState>((ref) {
   return TelemetryController(ref);
 });

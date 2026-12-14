@@ -11,9 +11,12 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
@@ -33,21 +36,44 @@ class SosAlertPopupActivity : Activity() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var receiverRegistered = false
     private var backCallback: Any? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val autoCloseRunnable = Runnable {
+        if (!isFinishing) {
+            finish()
+        }
+    }
+    private var isResolvedState = false
 
     private var wardId: String = ""
     private var wardName: String = "Protected Member"
     private var wardLabel: String = ""
     private var triggeredAtText: String = "Just now"
 
+    private lateinit var cardBg: GradientDrawable
+    private lateinit var headerBg: GradientDrawable
+    private lateinit var badgeView: TextView
+    private lateinit var titleView: TextView
     private lateinit var wardNameView: TextView
     private lateinit var wardLabelView: TextView
     private lateinit var timeView: TextView
+    private lateinit var trackBtn: Button
+    private lateinit var silenceBtn: Button
 
     private val sosResolvedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == SosAlarmController.ACTION_SOS_RESOLVED) {
                 SosAlarmController.stopAlert(this@SosAlertPopupActivity)
-                finish()
+                val resolvedName = intent.getStringExtra(SosAlarmController.EXTRA_WARD_NAME)?.trim().orEmpty()
+                val resolvedLabel = intent.getStringExtra(SosAlarmController.EXTRA_WARD_LABEL)?.trim().orEmpty()
+                if (resolvedName.isEmpty() && !intent.hasExtra(SosAlarmController.EXTRA_WARD_ID)) {
+                    // User tapped notification "Silence" directly: close popup immediately.
+                    finish()
+                    return
+                }
+                showResolvedConfirmation(
+                    resolvedWardName = resolvedName.ifEmpty { wardName },
+                    resolvedWardLabel = resolvedLabel.ifEmpty { wardLabel },
+                )
             }
         }
     }
@@ -85,10 +111,14 @@ class SosAlertPopupActivity : Activity() {
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
-        // Non-dismissible: Guardians must explicitly tap Track Live Now or Acknowledge & Silence.
+        if (isResolvedState) {
+            finish()
+        }
+        // Non-dismissible while SOS is active: Guardians must acknowledge or Track Live Now.
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(autoCloseRunnable)
         if (receiverRegistered) {
             try {
                 unregisterReceiver(sosResolvedReceiver)
@@ -151,7 +181,9 @@ class SosAlertPopupActivity : Activity() {
     private fun registerBackSuppression() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val callback = OnBackInvokedCallback {
-                // Intentionally ignore system back gestures until acknowledged.
+                if (isResolvedState) {
+                    finish()
+                }
             }
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT,
@@ -159,6 +191,58 @@ class SosAlertPopupActivity : Activity() {
             )
             backCallback = callback
         }
+    }
+
+    private fun showResolvedConfirmation(
+        resolvedWardName: String,
+        resolvedWardLabel: String,
+    ) {
+        isResolvedState = true
+        setFinishOnTouchOutside(true)
+
+        val safeGreen = Color.parseColor("#1B7F4B")
+        if (::cardBg.isInitialized) {
+            cardBg.setStroke(dp(2), safeGreen)
+        }
+        if (::headerBg.isInitialized) {
+            headerBg.setColor(safeGreen)
+        }
+        if (::badgeView.isInitialized) {
+            badgeView.text = "MARKED SAFE"
+            badgeView.setTextColor(Color.parseColor("#DCFCE7"))
+        }
+        if (::titleView.isInitialized) {
+            titleView.text = "SOS RESOLVED"
+        }
+        if (::wardNameView.isInitialized) {
+            wardNameView.text = "$resolvedWardName has stopped the emergency alert"
+        }
+        if (::wardLabelView.isInitialized) {
+            wardLabelView.text = if (resolvedWardLabel.isNotBlank()) {
+                "$resolvedWardLabel • Marked safe"
+            } else {
+                "Marked safe"
+            }
+        }
+        if (::timeView.isInitialized) {
+            timeView.text = "This alert window will close automatically."
+            timeView.setTextColor(Color.parseColor("#166534"))
+        }
+        if (::trackBtn.isInitialized) {
+            trackBtn.visibility = View.GONE
+        }
+        if (::silenceBtn.isInitialized) {
+            silenceBtn.text = "OK"
+            silenceBtn.setTextColor(Color.WHITE)
+            silenceBtn.background = GradientDrawable().apply {
+                setColor(safeGreen)
+                cornerRadius = dp(12).toFloat()
+            }
+            silenceBtn.setOnClickListener { finish() }
+        }
+
+        mainHandler.removeCallbacks(autoCloseRunnable)
+        mainHandler.postDelayed(autoCloseRunnable, 5000L)
     }
 
     private fun parseAlertExtras(intent: Intent?) {
@@ -255,7 +339,7 @@ class SosAlertPopupActivity : Activity() {
             isFocusable = true
         }
 
-        val cardBg = GradientDrawable().apply {
+        cardBg = GradientDrawable().apply {
             setColor(Color.WHITE)
             cornerRadius = dp(20).toFloat()
             setStroke(dp(2), Color.parseColor("#B91C1C"))
@@ -268,7 +352,7 @@ class SosAlertPopupActivity : Activity() {
             clipToOutline = true
         }
 
-        val headerBg = GradientDrawable().apply {
+        headerBg = GradientDrawable().apply {
             setColor(Color.parseColor("#B91C1C"))
             cornerRadii = floatArrayOf(
                 dp(18).toFloat(), dp(18).toFloat(),
@@ -283,7 +367,7 @@ class SosAlertPopupActivity : Activity() {
             setPadding(dp(20), dp(16), dp(20), dp(14))
         }
 
-        val badgeView = TextView(this).apply {
+        badgeView = TextView(this).apply {
             text = "SOS • LIVE EMERGENCY"
             setTextColor(Color.parseColor("#FEE2E2"))
             textSize = 11f
@@ -291,7 +375,7 @@ class SosAlertPopupActivity : Activity() {
             letterSpacing = 0.08f
         }
 
-        val titleView = TextView(this).apply {
+        titleView = TextView(this).apply {
             text = "RAHBAR EMERGENCY ALERT"
             setTextColor(Color.WHITE)
             textSize = 17f
@@ -333,7 +417,7 @@ class SosAlertPopupActivity : Activity() {
             setColor(Color.parseColor("#1B7F4B"))
             cornerRadius = dp(12).toFloat()
         }
-        val trackBtn = Button(this).apply {
+        trackBtn = Button(this).apply {
             text = "Track Live Now"
             isAllCaps = false
             setTextColor(Color.WHITE)
@@ -349,7 +433,7 @@ class SosAlertPopupActivity : Activity() {
             cornerRadius = dp(12).toFloat()
             setStroke(dp(1), Color.parseColor("#D1D5DB"))
         }
-        val silenceBtn = Button(this).apply {
+        silenceBtn = Button(this).apply {
             text = "Acknowledge & Silence"
             isAllCaps = false
             setTextColor(Color.parseColor("#374151"))

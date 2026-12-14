@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/logging/app_logger.dart';
@@ -9,6 +11,7 @@ import 'package:rahbar/services/hardware/hardware_emergency_trigger_service.dart
 import 'package:rahbar/services/widgets/widget_communication_service.dart';
 import 'evidence_controller.dart';
 import 'providers.dart';
+import 'telemetry_controller.dart';
 
 class EmergencyState {
   final Emergency? activeEmergency;
@@ -120,6 +123,7 @@ class EmergencyController extends StateNotifier<EmergencyState> {
   Future<void> _activateEmergency(Emergency emergency) async {
     AppLogger.info('Emergency state changed: emergencyActivated');
     state = state.copyWith(activeEmergency: emergency, isLoading: true);
+    _notifyTelemetrySosActivated(emergency.emergencyId);
 
     try {
       // 1. Gather location (optional, shouldn't block)
@@ -170,9 +174,13 @@ class EmergencyController extends StateNotifier<EmergencyState> {
   }
 
   Future<void> resolveEmergency() async {
-    if (state.activeEmergency != null) {
+    final current = state.activeEmergency;
+    if (current != null) {
       AppLogger.info('Emergency state changed: resolved');
-      
+      final resolved = current.copyWith(status: EmergencyStatus.resolved);
+      state = state.copyWith(activeEmergency: resolved);
+      _notifyTelemetrySosResolved(resolved.emergencyId);
+
       // Stop any automatic recording
       await _ref.read(audioCaptureControllerProvider.notifier).stopRecording();
       
@@ -182,14 +190,29 @@ class EmergencyController extends StateNotifier<EmergencyState> {
         'Emergency protection is running.',
       );
 
-      state = state.copyWith(
-        activeEmergency: state.activeEmergency!.copyWith(status: EmergencyStatus.resolved),
-      );
       _syncWidgetState();
       // Wait briefly then clear
       Future.delayed(const Duration(seconds: 2), () {
         state = EmergencyState();
       });
+    }
+  }
+
+  void _notifyTelemetrySosActivated(String emergencyId) {
+    try {
+      final telemetry = _ref.read(telemetryControllerProvider.notifier);
+      unawaited(telemetry.recordSosActivationEvent(emergencyId: emergencyId));
+    } catch (_) {
+      // Safe fallback in isolated unit tests where TelemetryController is unmounted.
+    }
+  }
+
+  void _notifyTelemetrySosResolved(String emergencyId) {
+    try {
+      final telemetry = _ref.read(telemetryControllerProvider.notifier);
+      unawaited(telemetry.recordSosResolvedEvent(emergencyId: emergencyId));
+    } catch (_) {
+      // Safe fallback in isolated unit tests where TelemetryController is unmounted.
     }
   }
 
@@ -209,6 +232,8 @@ class EmergencyController extends StateNotifier<EmergencyState> {
   }
 }
 
-final emergencyControllerProvider = StateNotifierProvider<EmergencyController, EmergencyState>((ref) {
+final StateNotifierProvider<EmergencyController, EmergencyState>
+    emergencyControllerProvider =
+    StateNotifierProvider<EmergencyController, EmergencyState>((ref) {
   return EmergencyController(ref);
 });

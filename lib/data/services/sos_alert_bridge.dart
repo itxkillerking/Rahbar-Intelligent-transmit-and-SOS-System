@@ -71,8 +71,11 @@ class SosAlertBridge {
 
   final StreamController<WardNavigationTarget> _navigationController =
       StreamController<WardNavigationTarget>.broadcast();
+  final StreamController<WardNavigationTarget> _sosResolvedController =
+      StreamController<WardNavigationTarget>.broadcast();
   final StreamController<String> _tokenRefreshController =
       StreamController<String>.broadcast();
+  final Map<String, DateTime> _recentResolvedEmissions = <String, DateTime>{};
 
   SosAlertBridge() {
     _channel.setMethodCallHandler(_handleNativeCall);
@@ -80,6 +83,9 @@ class SosAlertBridge {
 
   Stream<WardNavigationTarget> get onOpenWardLiveViewer =>
       _navigationController.stream;
+
+  Stream<WardNavigationTarget> get onSosResolved =>
+      _sosResolvedController.stream;
 
   Stream<String> get onTokenRefreshed => _tokenRefreshController.stream;
 
@@ -91,6 +97,11 @@ class SosAlertBridge {
       if (target.wardId.isNotEmpty) {
         _navigationController.add(target);
       }
+    } else if (call.method == 'onSosResolved' && call.arguments is Map) {
+      final target = WardNavigationTarget.fromMap(
+        call.arguments as Map<Object?, Object?>,
+      );
+      _emitSosResolvedDeduped(target);
     } else if (call.method == 'onFcmTokenRefreshed' &&
         call.arguments is String) {
       final token = (call.arguments as String).trim();
@@ -99,6 +110,26 @@ class SosAlertBridge {
       }
     }
     return null;
+  }
+
+  void emitResolvedFromFcmData(Map<String, dynamic> data) {
+    final target = WardNavigationTarget(
+      wardId: (data['ward_id'] ?? '').toString().trim(),
+      wardName: (data['ward_name'] ?? 'Protected Member').toString().trim(),
+      wardLabel: (data['ward_label'] ?? '').toString().trim(),
+    );
+    _emitSosResolvedDeduped(target);
+  }
+
+  void _emitSosResolvedDeduped(WardNavigationTarget target) {
+    final key = target.wardId.isNotEmpty ? target.wardId : target.wardName;
+    final now = DateTime.now();
+    final last = _recentResolvedEmissions[key];
+    if (last != null && now.difference(last) < const Duration(seconds: 3)) {
+      return;
+    }
+    _recentResolvedEmissions[key] = now;
+    _sosResolvedController.add(target);
   }
 
   Future<WardNavigationTarget?> getPendingAlertNavigation() async {
@@ -205,6 +236,7 @@ class SosAlertBridge {
   void dispose() {
     _channel.setMethodCallHandler(null);
     unawaited(_navigationController.close());
+    unawaited(_sosResolvedController.close());
     unawaited(_tokenRefreshController.close());
   }
 }

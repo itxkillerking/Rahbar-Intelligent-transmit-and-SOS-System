@@ -12,6 +12,7 @@ import '../../application/guardian_controller.dart';
 import '../../application/guardian_offline_sms_controller.dart';
 import '../../application/locale_controller.dart';
 import '../../core/theme/app_theme.dart';
+import '../../data/services/sos_alert_bridge.dart';
 import '../../domain/models/guardian.dart';
 import '../../domain/models/offline_sms_packet.dart';
 import '../../domain/models/routing_models.dart';
@@ -46,6 +47,8 @@ class _GuardianLiveViewerScreenState
   static const Color _googleRedPin = Color(0xFFEA4335);
 
   Timer? _pollTimer;
+  StreamSubscription<WardNavigationTarget>? _sosResolvedSub;
+  String? _resolvedNoticeMessage;
   MapboxMap? _mapboxMap;
   PolylineAnnotationManager? _routeCasingManager;
   PolylineAnnotation? _routeCasingAnnotation;
@@ -69,6 +72,10 @@ class _GuardianLiveViewerScreenState
       );
       _refreshSummary(silent: false);
     });
+    _sosResolvedSub = ref
+        .read(sosAlertBridgeProvider)
+        .onSosResolved
+        .listen(_handleSosResolvedSignal);
     _pollTimer = Timer.periodic(const Duration(seconds: 6), (_) {
       if (mounted) {
         _refreshSummary(silent: true);
@@ -76,9 +83,26 @@ class _GuardianLiveViewerScreenState
     });
   }
 
+  void _handleSosResolvedSignal(WardNavigationTarget target) {
+    if (!mounted) return;
+    if (target.wardId.isNotEmpty && target.wardId != widget.wardUserId) {
+      return;
+    }
+    final displayName = target.wardName.trim().isNotEmpty &&
+            target.wardName.trim() != 'Protected Member'
+        ? target.wardName.trim()
+        : widget.wardName;
+    setState(() {
+      _resolvedNoticeMessage =
+          '$displayName has stopped the emergency alert.';
+    });
+    unawaited(_refreshSummary(silent: true));
+  }
+
   @override
   void dispose() {
     _pollTimer?.cancel();
+    unawaited(_sosResolvedSub?.cancel());
     _routeCasingAnnotation = null;
     _routeCasingManager = null;
     _routeLineAnnotation = null;
@@ -582,6 +606,10 @@ class _GuardianLiveViewerScreenState
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (_resolvedNoticeMessage != null) ...[
+                    _buildSosResolvedBanner(_resolvedNoticeMessage!),
+                    const SizedBox(height: AppTheme.spacingSmall),
+                  ],
                   if (guardianState.error != null && !isOfflineSmsMode) ...[
                     _buildErrorBanner(guardianState.error!, isUrdu),
                     const SizedBox(height: AppTheme.spacingSmall),
@@ -643,6 +671,62 @@ class _GuardianLiveViewerScreenState
         Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
       },
       onMapCreated: _onMapCreated,
+    );
+  }
+
+  Widget _buildSosResolvedBanner(String message) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppTheme.lightGreenSurface,
+        borderRadius: BorderRadius.circular(AppTheme.cornerRadiusSm),
+        border: Border.all(
+          color: AppTheme.pakistanGreen.withValues(alpha: 0.45),
+        ),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.verified_user_rounded,
+            size: 20,
+            color: AppTheme.pakistanGreen,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'SOS Resolved — Marked safe',
+                  style: TextStyle(
+                    color: AppTheme.pakistanGreen,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12.5,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  message,
+                  style: AppTheme.bodyStyle.copyWith(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.textPrimary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Dismiss',
+            onPressed: () => setState(() => _resolvedNoticeMessage = null),
+            icon: const Icon(
+              Icons.close_rounded,
+              size: 18,
+              color: AppTheme.textSecondary,
+            ),
+          ),
+        ],
+      ),
     );
   }
 

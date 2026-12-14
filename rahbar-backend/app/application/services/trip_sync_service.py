@@ -534,8 +534,9 @@ class TripSyncService:
                     key=lambda ev: _as_utc(ev.occurred_at_utc),
                 )
                 await FCMService.send_sos_resolved_to_tokens(
-                    tokens=[tok for tok, _ in recipients],
+                    recipients=recipients,
                     ward_id=str(user.id),
+                    ward_name=ward_name,
                     trip_id=str(trip_id),
                     resolved_at=_as_utc(latest_resolved.occurred_at_utc).isoformat(),
                 )

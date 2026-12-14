@@ -250,12 +250,20 @@ class LiveViewerService:
                 if resolved_events
                 else getattr(active_trip, "sos_resolved_at_utc", None)
             )
+            if latest_act_at is not None and latest_act_at.tzinfo is None:
+                latest_act_at = latest_act_at.replace(tzinfo=timezone.utc)
+            if latest_res_at is not None and latest_res_at.tzinfo is None:
+                latest_res_at = latest_res_at.replace(tzinfo=timezone.utc)
             db_sos_status = getattr(active_trip, "sos_status", None) or "none"
-            if latest_res_at is not None and (
-                latest_act_at is None or not latest_act_at > latest_res_at
+            if db_sos_status == "resolved":
+                is_sos_active = bool(
+                    latest_act_at is not None
+                    and latest_res_at is not None
+                    and latest_act_at > latest_res_at
+                )
+            elif latest_res_at is not None and (
+                latest_act_at is None or latest_res_at >= latest_act_at
             ):
-                is_sos_active = False
-            elif db_sos_status == "resolved":
                 is_sos_active = False
             else:
                 is_sos_active = bool(activated_events) or db_sos_status == "active"

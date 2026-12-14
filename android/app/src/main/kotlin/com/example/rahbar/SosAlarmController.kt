@@ -27,7 +27,9 @@ import java.util.Locale
 object SosAlarmController {
     private const val TAG = "SosAlarmController"
     const val CHANNEL_ID = "rahbar_sos_critical"
+    const val RESOLVED_CHANNEL_ID = "rahbar_sos_resolved"
     const val NOTIFICATION_ID = 9911
+    const val RESOLVED_NOTIFICATION_ID = 9915
     const val ACTION_SOS_RESOLVED = "com.example.rahbar.ACTION_SOS_RESOLVED"
     const val ACTION_SILENCE_ALERT = "com.example.rahbar.ACTION_SILENCE_ALERT"
 
@@ -91,6 +93,11 @@ object SosAlarmController {
         val appCtx = context.applicationContext
         ensureChannel(appCtx)
 
+        try {
+            NotificationManagerCompat.from(appCtx).cancel(RESOLVED_NOTIFICATION_ID)
+        } catch (_: Exception) {
+        }
+
         isAlertActive = true
         boostAlarmVolume(appCtx)
         startAlarmMediaPlayer(appCtx)
@@ -148,6 +155,69 @@ object SosAlarmController {
             NotificationManagerCompat.from(appCtx).cancel(NOTIFICATION_ID)
         } catch (exc: Exception) {
             Log.w(TAG, "Error cancelling SOS notification", exc)
+        }
+    }
+
+    fun postSosResolvedNotification(
+        context: Context,
+        wardId: String,
+        wardName: String,
+        wardLabel: String,
+    ) {
+        val appCtx = context.applicationContext
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager =
+                appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (manager != null && manager.getNotificationChannel(RESOLVED_CHANNEL_ID) == null) {
+                val resolvedChannel = NotificationChannel(
+                    RESOLVED_CHANNEL_ID,
+                    "RAHBAR SOS Updates",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = "Confirmation notices when a protected member stops SOS"
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+                manager.createNotificationChannel(resolvedChannel)
+            }
+        }
+
+        val displayWard = wardName.trim().ifEmpty { "Protected Member" }
+        val message = "$displayWard has stopped the emergency alert"
+        val subText = if (wardLabel.isNotBlank()) "$wardLabel • Marked safe" else "Marked safe"
+
+        val openIntent = buildTrackLiveMainIntent(
+            context = appCtx,
+            wardId = wardId,
+            wardName = displayWard,
+            wardLabel = wardLabel,
+        )
+        val openPendingIntent = PendingIntent.getActivity(
+            appCtx,
+            9916,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notification = NotificationCompat.Builder(appCtx, RESOLVED_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("SOS Resolved — Marked safe")
+            .setContentText(message)
+            .setSubText(subText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$message ($subText)"))
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .setContentIntent(openPendingIntent)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(appCtx).notify(RESOLVED_NOTIFICATION_ID, notification)
+        } catch (exc: SecurityException) {
+            Log.w(TAG, "POST_NOTIFICATIONS permission not granted", exc)
+        } catch (exc: Exception) {
+            Log.w(TAG, "Failed to post SOS resolved notification", exc)
         }
     }
 

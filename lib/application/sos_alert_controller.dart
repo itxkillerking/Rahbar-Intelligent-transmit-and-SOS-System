@@ -81,6 +81,7 @@ class SosAlertController extends StateNotifier<SosAlertSetupState> {
 
   StreamSubscription<String>? _nativeTokenSub;
   StreamSubscription<String>? _firebaseTokenSub;
+  StreamSubscription<RemoteMessage>? _foregroundMessageSub;
   bool _syncingToken = false;
 
   SosAlertController({required this.bridge, required this.authRepository})
@@ -109,9 +110,16 @@ class SosAlertController extends StateNotifier<SosAlertSetupState> {
         ) {
           unawaited(_syncTokenValue(token));
         });
+        _foregroundMessageSub = FirebaseMessaging.onMessage.listen((message) {
+          final data = message.data;
+          if (data['type'] == 'sos_resolved') {
+            unawaited(bridge.stopSosAlarm());
+            bridge.emitResolvedFromFcmData(data);
+          }
+        });
       } catch (e) {
         if (kDebugMode) {
-          debugPrint('FCM onTokenRefresh unavailable: $e');
+          debugPrint('FCM listeners unavailable: $e');
         }
       }
     }
@@ -209,6 +217,7 @@ class SosAlertController extends StateNotifier<SosAlertSetupState> {
   void dispose() {
     unawaited(_nativeTokenSub?.cancel());
     unawaited(_firebaseTokenSub?.cancel());
+    unawaited(_foregroundMessageSub?.cancel());
     super.dispose();
   }
 }

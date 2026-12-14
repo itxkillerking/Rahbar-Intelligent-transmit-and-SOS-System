@@ -39,7 +39,7 @@ class RahbarFirebaseMessagingService : FirebaseMessagingService() {
 
         when (type) {
             "sos_alert" -> handleSosAlert(data)
-            "sos_resolved" -> handleSosResolved()
+            "sos_resolved" -> handleSosResolved(data)
         }
     }
 
@@ -78,11 +78,29 @@ class RahbarFirebaseMessagingService : FirebaseMessagingService() {
         }
     }
 
-    private fun handleSosResolved() {
+    private fun handleSosResolved(data: Map<String, String>) {
+        val wardId = data["ward_id"]?.trim().orEmpty()
+        val wardName = data["ward_name"]?.trim().orEmpty().ifEmpty { "Protected Member" }
+        val wardLabel = data["ward_label"]?.trim().orEmpty()
+
         SosAlarmController.stopAlert(this)
+        SosAlarmController.postSosResolvedNotification(
+            context = this,
+            wardId = wardId,
+            wardName = wardName,
+            wardLabel = wardLabel,
+        )
+        SosAlertChannel.notifySosResolved(
+            wardId = wardId,
+            wardName = wardName,
+            wardLabel = wardLabel,
+        )
         sendBroadcast(
             Intent(SosAlarmController.ACTION_SOS_RESOLVED).apply {
                 setPackage(packageName)
+                putExtra(SosAlarmController.EXTRA_WARD_ID, wardId)
+                putExtra(SosAlarmController.EXTRA_WARD_NAME, wardName)
+                putExtra(SosAlarmController.EXTRA_WARD_LABEL, wardLabel)
             }
         )
     }

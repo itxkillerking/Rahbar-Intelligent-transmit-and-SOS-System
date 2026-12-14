@@ -57,6 +57,22 @@ class SosAlertChannel private constructor(
                 inst.channel?.invokeMethod("onFcmTokenRefreshed", token)
             }
         }
+
+        fun notifySosResolved(
+            wardId: String,
+            wardName: String,
+            wardLabel: String,
+        ) {
+            val inst = activeInstance?.get() ?: return
+            val payload = mapOf(
+                "wardId" to wardId,
+                "wardName" to wardName.ifEmpty { "Protected Member" },
+                "wardLabel" to wardLabel,
+            )
+            inst.mainHandler.post {
+                inst.channel?.invokeMethod("onSosResolved", payload)
+            }
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())

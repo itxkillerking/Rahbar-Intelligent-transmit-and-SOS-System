@@ -17,6 +17,7 @@ import 'package:rahbar/application/offline_sos_sms_coordinator.dart';
 import 'package:rahbar/application/providers.dart';
 import 'package:rahbar/application/sos_alert_controller.dart';
 import 'package:rahbar/application/startup_hydration.dart';
+import 'package:rahbar/application/telemetry_controller.dart';
 
 const String _mapboxAccessToken = String.fromEnvironment('ACCESS_TOKEN');
 
@@ -41,6 +42,7 @@ Future<void> main() async {
   container.read(widgetCommunicationServiceProvider);
   container.read(offlineSosSmsCoordinatorProvider);
   container.read(guardianOfflineSmsControllerProvider);
+  container.read(telemetryControllerProvider);
   container.read(autoTripCoordinatorProvider);
   container.read(sosAlertControllerProvider);
 

@@ -141,8 +141,10 @@ class FCMService:
     async def send_sos_resolved_to_tokens(
         cls,
         *,
-        tokens: Iterable[str],
+        tokens: Iterable[str] | None = None,
+        recipients: Iterable[tuple[str, str]] | None = None,
         ward_id: str,
+        ward_name: str = "Protected Member",
         trip_id: str,
         resolved_at: str,
     ) -> int:
@@ -156,7 +158,14 @@ class FCMService:
         )
         seen_tokens: set[str] = set()
         messages = []
-        for token in tokens:
+
+        resolved_pairs: list[tuple[str, str]] = []
+        if recipients is not None:
+            resolved_pairs.extend(recipients)
+        if tokens is not None:
+            resolved_pairs.extend((tok, "Protected Member") for tok in tokens)
+
+        for token, ward_label in resolved_pairs:
             clean_token = (token or "").strip()
             if not clean_token or clean_token in seen_tokens:
                 continue
@@ -167,6 +176,8 @@ class FCMService:
                     data={
                         "type": "sos_resolved",
                         "ward_id": str(ward_id),
+                        "ward_name": (ward_name or "Protected Member").strip(),
+                        "ward_label": (ward_label or "Protected Member").strip(),
                         "trip_id": str(trip_id),
                         "resolved_at": resolved_at,
                     },
